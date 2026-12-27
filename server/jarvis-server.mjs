@@ -434,7 +434,13 @@ export async function createJarvisApp(options = {}) {
             'Cache-Control': 'no-cache',
           });
           return res.end(fileData);
-        } catch {
+        } catch (err) {
+          if (err && (err.code === 'EPERM' || err.code === 'EACCES')) {
+            return sendJson(res, 500, {
+              ok: false,
+              error: `Permission denied reading ${relPath} (${err.code}). Re-run ./scripts/install_always_on_mac.sh to run from ~/.jarvis-home-assistant outside ~/Desktop.`,
+            });
+          }
           return sendJson(res, 404, { ok: false, error: 'Not found' });
         }
       }
