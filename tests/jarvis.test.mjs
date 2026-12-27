@@ -1,0 +1,249 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { promisify } from 'node:util';
+
+import { createJarvisApp } from '../server/jarvis-server.mjs';
+
+const execFileAsync = promisify(execFile);
+
+async function startTestServer() {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'jarvis-test-'));
+  const statePath = path.join(tmpDir, 'state.json');
+  const app = await createJarvisApp({
+    statePath,
+    env: {
+      JARVIS_OWNER_NAME: 'Sir',
+      JARVIS_PASSPHRASE: 'omega seven',
+      JARVIS_DEVICE_TOKEN: 'test-device-secret-99',
+      GEMINI_API_KEY: '',
+      HA_URL: '',
+      HA_TOKEN: '',
+    },
+  });
+
+  await new Promise((resolve) => app.server.listen(0, '127.0.0.1', resolve));
+  const { port } = app.server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  return {
+    app,
+    baseUrl,
+    cleanup: async () => {
+      await app.close();
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    },
+  };
+}
+
+test('health, state, and static web UI load cleanly', async () => {
+  const ctx = await startTestServer();
+  try {
+    const health = await fetch(`${ctx.baseUrl}/api/health`).then((r) => r.json());
+    assert.equal(health.ok, true);
+    assert.equal(health.service, 'jarvis-core');
+
+    const htmlRes = await fetch(`${ctx.baseUrl}/`);
+    assert.equal(htmlRes.status, 200);
+    const html = await htmlRes.text();
+    assert.match(html, /J\.A\.R\.V\.I\.S\./);
+
+    const state = await fetch(`${ctx.baseUrl}/api/state`).then((r) => r.json());
+    assert.equal(state.owner.authorized, false);
+    assert.equal(state.owner.name, 'Sir');
+  } finally {
+    await ctx.cleanup();
+  }
+});
+
+test('owner authorization blocks sensitive commands until passphrase is verified', async () => {
+  const ctx = await startTestServer();
+  try {
+    // 1. PC shutdown blocked while locked
+    const deniedPc = await fetch(`${ctx.baseUrl}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: 'Shut down my PC' }),
+    }).then((r) => r.json());
+    assert.equal(deniedPc.ok, true);
+    assert.equal(deniedPc.toolsUsed[0].result.requires_authorization, true);
+    assert.equal(deniedPc.state.owner.authorized, false);
+
+    // 2. Outgoing Echo call blocked while locked
+    const deniedCall = await fetch(`${ctx.baseUrl}/api/tool`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'echo_phone_call', args: { phone_number: '+15550100' } }),
+    }).then((r) => r.json());
+    assert.equal(deniedCall.result.ok, false);
+    assert.equal(deniedCall.result.requires_authorization, true);
+
+    // 3. Wrong passphrase rejected
+    const badAuth = await fetch(`${ctx.baseUrl}/api/auth/verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ passphrase: 'wrong phrase' }),
+    });
+    assert.equal(badAuth.status, 403);
+
+    // 4. Correct voice passphrase unlocks owner authorization
+    const goodAuth = await fetch(`${ctx.baseUrl}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: 'Authorize omega seven' }),
+    }).then((r) => r.json());
+    assert.equal(goodAuth.state.owner.authorized, true);
+    assert.ok(goodAuth.state.owner.authRemainingSeconds > 200);
+
+    // 5. Outgoing Echo call now succeeds
+    const allowedCall = await fetch(`${ctx.baseUrl}/api/tool`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'echo_phone_call', args: { phone_number: '+15550100' } }),
+    }).then((r) => r.json());
+    assert.equal(allowedCall.result.ok, true);
+    assert.equal(allowedCall.result.dialed, '+15550100');
+  } finally {
+    await ctx.cleanup();
+  }
+});
+
+test('smart home lights, notes, timers, briefing, and math tools work end-to-end', async () => {
+  const ctx = await startTestServer();
+  try {
+    const dim = await fetch(`${ctx.baseUrl}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: 'Dim living room lights to 35 percent' }),
+    }).then((r) => r.json());
+    assert.equal(dim.state.smartHome['light.living_room'].brightness, 35);
+
+    const note = await fetch(`${ctx.baseUrl}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: 'Save a note buy espresso beans' }),
+    }).then((r) => r.json());
+    assert.equal(note.state.notes[0].text, 'buy espresso beans');
+
+    const timer = await fetch(`${ctx.baseUrl}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: 'Set a 90 second timer for tea' }),
+    }).then((r) => r.json());
+    assert.equal(timer.state.timers.length, 1);
+    assert.equal(timer.state.timers[0].durationSeconds, 90);
+
+    const calc = await fetch(`${ctx.baseUrl}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: 'Calculate (24 * 7) + 12' }),
+    }).then((r) => r.json());
+    assert.match(calc.message.text, /180/);
+
+    const briefing = await fetch(`${ctx.baseUrl}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: 'Give me my daily briefing' }),
+    }).then((r) => r.json());
+    assert.match(briefing.message.text, /buy espresso beans/i);
+  } finally {
+    await ctx.cleanup();
+  }
+});
+
+test('cross-platform Python PC companion agent authenticates, reports telemetry, and pulls queued commands', async () => {
+  const ctx = await startTestServer();
+  try {
+    // Reject bad token
+    const badPoll = await fetch(`${ctx.baseUrl}/api/device/poll`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Jarvis-Device-Token': 'invalid-token',
+      },
+      body: JSON.stringify({ deviceId: 'pc' }),
+    });
+    assert.equal(badPoll.status, 401);
+
+    // Queue a PC lock command via chat
+    await fetch(`${ctx.baseUrl}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: 'Lock my PC' }),
+    });
+
+    // Run the actual Python PC Companion Agent in --dry-run --once mode
+    const { stdout } = await execFileAsync('python3', [
+      path.resolve('pc-agent/jarvis_pc_agent.py'),
+      '--server',
+      ctx.baseUrl,
+      '--token',
+      'test-device-secret-99',
+      '--device-id',
+      'pc',
+      '--name',
+      'Test-Workstation',
+      '--dry-run',
+      '--once',
+    ]);
+    assert.match(stdout, /\[dry-run\] Would execute 'lock'/);
+
+    const state = await fetch(`${ctx.baseUrl}/api/state`).then((r) => r.json());
+    assert.equal(state.devices.pc.status, 'online');
+    assert.equal(state.devices.pc.name, 'Test-Workstation');
+    assert.equal(state.devices.pc.pendingCommands.length, 0);
+  } finally {
+    await ctx.cleanup();
+  }
+});
+
+test('favicon, auth lock, settings update, and note/timer deletion endpoints succeed', async () => {
+  const ctx = await startTestServer();
+  try {
+    const fav = await fetch(`${ctx.baseUrl}/favicon.ico`);
+    assert.equal(fav.status, 204);
+
+    // Unlock then re-lock
+    await fetch(`${ctx.baseUrl}/api/auth/verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ passphrase: 'omega seven' }),
+    });
+    const lockRes = await fetch(`${ctx.baseUrl}/api/auth/lock`, { method: 'POST' }).then((r) => r.json());
+    assert.equal(lockRes.ok, true);
+    assert.equal(lockRes.state.owner.authorized, false);
+
+    // Settings update
+    const settingsRes = await fetch(`${ctx.baseUrl}/api/settings`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ownerName: 'Boss', focusMode: true, pcMacAddress: '11:22:33:44:55:66' }),
+    }).then((r) => r.json());
+    assert.equal(settingsRes.state.owner.name, 'Boss');
+    assert.equal(settingsRes.state.settings.focusMode, true);
+    assert.equal(settingsRes.state.settings.pcMacAddress, '11:22:33:44:55:66');
+
+    // Note & timer deletion
+    const noteId = settingsRes.state.notes[0].id;
+    const afterDelNote = await fetch(`${ctx.baseUrl}/api/notes/${encodeURIComponent(noteId)}`, {
+      method: 'DELETE',
+    }).then((r) => r.json());
+    assert.equal(afterDelNote.state.notes.length, 0);
+
+    const timerRes = await fetch(`${ctx.baseUrl}/api/tool`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'set_timer', args: { label: 'Temp', duration_seconds: 30 } }),
+    }).then((r) => r.json());
+    const timerId = timerRes.result.timer.id;
+    const afterDelTimer = await fetch(`${ctx.baseUrl}/api/timers/${encodeURIComponent(timerId)}`, {
+      method: 'DELETE',
+    }).then((r) => r.json());
+    assert.equal(afterDelTimer.state.timers.length, 0);
+  } finally {
+    await ctx.cleanup();
+  }
+});

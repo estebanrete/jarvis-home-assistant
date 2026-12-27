@@ -1,0 +1,132 @@
+# ==============================================================================
+# J.A.R.V.I.S. Command HUD Dashboard (Tablet & Phone)
+# Paste into a new Home Assistant Dashboard:
+#   Settings -> Dashboards -> Add Dashboard -> Edit -> Raw configuration editor
+# Uses only built-in Home Assistant cards (no extra HACS plugins required).
+# ==============================================================================
+
+title: J.A.R.V.I.S.
+views:
+  - title: Command HUD
+    path: jarvis-hud
+    icon: mdi:robot-outline
+    type: sections
+    max_columns: 3
+    sections:
+      - type: grid
+        cards:
+          - type: heading
+            heading: J.A.R.V.I.S. Core
+            heading_style: title
+            icon: mdi:creation
+          - type: markdown
+            title: Live Telemetry
+            content: >-
+              **Status:** Online (Gemini Assist)
+
+              **Owner Authorization:** {{ 'UNLOCKED (auto-locks in 5m)' if is_state('input_boolean.jarvis_owner_authorized', 'on') else 'LOCKED (Safe Mode)' }}
+
+              **Focus Mode:** {{ 'Active' if is_state('input_boolean.jarvis_focus_mode', 'on') else 'Standby' }}
+
+              **Quick Note:** {{ states('input_text.jarvis_quick_note') }}
+
+              **Last Action:** `{{ states('input_text.jarvis_last_command_log') }}`
+          - type: button
+            name: Talk to J.A.R.V.I.S.
+            icon: mdi:microphone
+            show_state: false
+            tap_action:
+              action: assist
+              start_listening: true
+          - type: button
+            name: Run Daily Briefing
+            icon: mdi:weather-sunset-up
+            show_state: false
+            tap_action:
+              action: perform-action
+              perform_action: script.jarvis_daily_briefing
+
+      - type: grid
+        cards:
+          - type: heading
+            heading: Security & Controls
+            heading_style: title
+            icon: mdi:shield-lock-outline
+          - type: entities
+            entities:
+              - entity: input_boolean.jarvis_owner_authorized
+                name: Owner Authorization (5-min unlock)
+              - entity: input_boolean.jarvis_focus_mode
+                name: Focus / Do Not Disturb Mode
+              - entity: input_boolean.jarvis_morning_briefing_enabled
+                name: Scheduled Morning Briefing
+              - entity: input_datetime.jarvis_briefing_time
+                name: Briefing Time
+              - entity: input_text.jarvis_quick_note
+                name: Quick Note
+              - entity: input_text.jarvis_voice_passphrase
+                name: Secret Voice Passphrase
+              - entity: input_text.jarvis_pc_mac_address
+                name: PC MAC Address (Wake-on-LAN)
+
+      - type: grid
+        cards:
+          - type: heading
+            heading: PC, Tablet & Phone Deck
+            heading_style: title
+            icon: mdi:devices
+          - type: grid
+            columns: 2
+            square: false
+            cards:
+              - type: button
+                name: Wake PC
+                icon: mdi:desktop-tower
+                tap_action:
+                  action: perform-action
+                  perform_action: script.jarvis_control_pc
+                  data:
+                    command: wake
+              - type: button
+                name: Lock PC
+                icon: mdi:lock
+                tap_action:
+                  action: perform-action
+                  perform_action: script.jarvis_control_pc
+                  data:
+                    command: lock
+              - type: button
+                name: Mute PC
+                icon: mdi:volume-off
+                tap_action:
+                  action: perform-action
+                  perform_action: script.jarvis_control_pc
+                  data:
+                    command: mute
+              - type: button
+                name: Find My Phone
+                icon: mdi:cellphone-sound
+                tap_action:
+                  action: perform-action
+                  perform_action: script.jarvis_phone_action
+                  data:
+                    command: find_phone
+              - type: button
+                name: Wake Tablet
+                icon: mdi:tablet
+                tap_action:
+                  action: perform-action
+                  perform_action: script.jarvis_control_tablet
+                  data:
+                    command: wake_screen
+              - type: button
+                name: Open HUD on Tablet
+                icon: mdi:view-dashboard
+                tap_action:
+                  action: perform-action
+                  perform_action: script.jarvis_control_tablet
+                  data:
+                    command: open_dashboard
+                    payload: /lovelace-jarvis/jarvis-hud
+          - type: media-control
+            entity: media_player.echo_jarvis

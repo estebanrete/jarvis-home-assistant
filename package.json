@@ -1,0 +1,15 @@
+{
+  "name": "jarvis-home-assistant",
+  "version": "1.0.0",
+  "description": "J.A.R.V.I.S. Voice AI Assistant for Home Assistant, Echo (echo-dot-assist), Google Gemini, PC, Tablet, and Phone",
+  "type": "module",
+  "main": "server/jarvis-server.mjs",
+  "scripts": {
+    "start": "node server/jarvis-server.mjs",
+    "test": "node --test tests/jarvis.test.mjs"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "license": "MIT"
+}

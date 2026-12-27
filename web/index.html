@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>J.A.R.V.I.S. — Personal Voice & Home Command System</title>
+  <meta name="description" content="J.A.R.V.I.S. AI voice assistant command center for Home Assistant, Echo, Google Gemini, PC, tablet, and phone." />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14' fill='%230b0e13' stroke='%23e5a93c' stroke-width='2.5'/%3E%3Ccircle cx='16' cy='16' r='6' fill='%23e5a93c'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand-cluster">
+        <div class="brand-mark" aria-hidden="true"></div>
+        <div>
+          <h1 class="brand-title">J.A.R.V.I.S.</h1>
+          <p class="brand-subtitle" id="engineStatusLabel">Initializing core...</p>
+        </div>
+      </div>
+
+      <nav class="nav-tabs" aria-label="Primary workspace navigation">
+        <button class="nav-tab active" data-tab="console" id="tabConsole" type="button">Console</button>
+        <button class="nav-tab" data-tab="devices" id="tabDevices" type="button">Devices &amp; Home</button>
+        <button class="nav-tab" data-tab="briefing" id="tabBriefing" type="button">Briefing &amp; Notes</button>
+        <button class="nav-tab" data-tab="security" id="tabSecurity" type="button">Security &amp; Setup</button>
+      </nav>
+
+      <div class="topbar-controls">
+        <button class="status-control" id="authStatusBtn" type="button" title="Owner authorization lock for sensitive commands">
+          <span class="status-dot locked" id="authDot"></span>
+          <span id="authStatusText">Owner Locked</span>
+        </button>
+        <button class="status-control" id="voiceOutToggle" type="button" title="Toggle spoken British voice replies">
+          <span id="voiceOutLabel">Voice: On</span>
+        </button>
+      </div>
+    </header>
+
+    <main class="main-stage">
+      <!-- TAB 1: VOICE & CONVERSATION CONSOLE -->
+      <section class="tab-panel active" id="panel-console" aria-label="Voice and conversation console">
+        <div class="console-layout">
+          <aside class="core-column">
+            <div class="core-stage">
+              <canvas id="acousticCanvas" width="260" height="260" aria-label="J.A.R.V.I.S. acoustic status visualizer"></canvas>
+              <div class="core-readout">
+                <span class="core-state" id="coreStateText">STANDBY</span>
+                <span class="core-meta" id="coreClock">--:--</span>
+              </div>
+            </div>
+
+            <div class="voice-actions">
+              <button class="btn-primary" id="listenBtn" type="button">Speak Command</button>
+              <button class="btn-secondary" id="wakeWordBtn" type="button">Hands-Free "Hey Jarvis": Off</button>
+            </div>
+
+            <div class="telemetry-strip">
+              <div class="telemetry-row">
+                <span class="telemetry-label">AI Brain</span>
+                <span class="telemetry-value" id="brainModeBadge">Local Engine</span>
+              </div>
+              <div class="telemetry-row">
+                <span class="telemetry-label">Home Bridge</span>
+                <span class="telemetry-value" id="haModeBadge">Simulation</span>
+              </div>
+              <div class="telemetry-row">
+                <span class="telemetry-label">Focus Mode</span>
+                <span class="telemetry-value" id="focusModeValue">Off</span>
+              </div>
+              <div class="telemetry-row">
+                <span class="telemetry-label">Active Timers</span>
+                <span class="telemetry-value" id="activeTimerCount">0</span>
+              </div>
+            </div>
+          </aside>
+
+          <div class="chat-column">
+            <div class="chat-transcript" id="chatTranscript" role="log" aria-live="polite"></div>
+
+            <div class="quick-prompts" aria-label="Quick commands">
+              <button class="prompt-chip" data-prompt="Give me my daily briefing" type="button">Daily briefing</button>
+              <button class="prompt-chip" data-prompt="Dim the living room lights to 40 percent" type="button">Living room 40%</button>
+              <button class="prompt-chip" data-prompt="Set a 2 minute timer for coffee" type="button">2 min timer</button>
+              <button class="prompt-chip" data-prompt="Lock my PC" type="button">Lock PC</button>
+              <button class="prompt-chip" data-prompt="Find my phone" type="button">Find my phone</button>
+            </div>
+
+            <form class="command-bar" id="chatForm">
+              <input
+                type="text"
+                id="chatInput"
+                class="command-input"
+                placeholder="Type an instruction for J.A.R.V.I.S. (e.g., 'Authorize protocol alpha' or 'Turn off office lamp')..."
+                autocomplete="off"
+                required
+              />
+              <button class="btn-primary" id="sendBtn" type="submit">Send</button>
+            </form>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: DEVICES & SMART HOME -->
+      <section class="tab-panel" id="panel-devices" aria-label="Devices and smart home controls">
+        <div class="section-header">
+          <div>
+            <h2>Connected Devices</h2>
+            <p class="section-sub">Control your Echo, workstation PC, tablet HUD, and smartphone directly.</p>
+          </div>
+          <div class="header-actions">
+            <button class="btn-secondary" id="toggleFocusBtn" type="button">Toggle Focus Mode</button>
+          </div>
+        </div>
+
+        <div class="device-grid" id="deviceGrid">
+          <!-- Populated dynamically from state -->
+        </div>
+
+        <div class="section-header spaced">
+          <div>
+            <h2>Smart Home Entities</h2>
+            <p class="section-sub">Synced with Home Assistant when connected, or local state when offline.</p>
+          </div>
+        </div>
+
+        <div class="entity-grid" id="entityGrid">
+          <!-- Populated dynamically from state -->
+        </div>
+      </section>
+
+      <!-- TAB 3: BRIEFING, TIMERS & NOTES -->
+      <section class="tab-panel" id="panel-briefing" aria-label="Briefing, timers, and notes">
+        <div class="two-col-layout">
+          <div class="surface-panel">
+            <div class="panel-head">
+              <h2>Countdown Timers</h2>
+              <button class="btn-primary btn-sm" id="runBriefingBtn" type="button">Speak Daily Briefing</button>
+            </div>
+            <form class="inline-form" id="timerForm">
+              <input type="text" id="timerLabelInput" placeholder="Label (e.g. Tea)" class="field-input" />
+              <input type="number" id="timerSecondsInput" min="5" max="86400" value="60" class="field-input narrow" aria-label="Duration in seconds" />
+              <span class="unit-label">sec</span>
+              <button class="btn-secondary" type="submit">Start</button>
+            </form>
+            <div class="list-stack" id="timersList"></div>
+          </div>
+
+          <div class="surface-panel">
+            <div class="panel-head">
+              <h2>Notes &amp; Reminders</h2>
+              <span class="muted-meta">Forwarded to phone</span>
+            </div>
+            <form class="inline-form" id="noteForm">
+              <input type="text" id="noteTextInput" placeholder="Add a note or reminder..." class="field-input" required />
+              <button class="btn-secondary" type="submit">Save</button>
+            </form>
+            <div class="list-stack" id="notesList"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: SECURITY & SETUP -->
+      <section class="tab-panel" id="panel-security" aria-label="Security, integrations, and audit log">
+        <div class="two-col-layout">
+          <div class="surface-panel">
+            <div class="panel-head">
+              <h2>Owner Authorization Lock</h2>
+              <span class="muted-meta" id="securityAuthState">Locked</span>
+            </div>
+            <p class="panel-desc">
+              PC sleep/shutdown, outgoing Echo phone calls, and door unlocks are blocked in code until unlocked with your secret passphrase (auto-locks after 5 minutes).
+            </p>
+            <form class="inline-form" id="unlockForm">
+              <input type="password" id="passphraseInput" class="field-input" placeholder="Enter passphrase (default: protocol alpha)" required />
+              <button class="btn-primary" type="submit">Unlock 5m</button>
+              <button class="btn-secondary" id="lockNowBtn" type="button">Lock</button>
+            </form>
+
+            <hr class="divider" />
+
+            <h3 class="subhead">Live Integrations &amp; Preferences</h3>
+            <form class="settings-form" id="settingsForm">
+              <label class="field-group">
+                <span>Owner Address Name</span>
+                <input type="text" id="settingOwnerName" class="field-input" placeholder="Sir" />
+              </label>
+              <label class="field-group">
+                <span>Google Gemini API Key (optional for live LLM)</span>
+                <input type="password" id="settingGeminiKey" class="field-input" placeholder="AIza... (stored in memory; use .env to persist)" />
+              </label>
+              <label class="field-group">
+                <span>Gemini Model</span>
+                <input type="text" id="settingGeminiModel" class="field-input" placeholder="gemini-2.5-flash" />
+              </label>
+              <label class="field-group">
+                <span>Home Assistant URL (optional)</span>
+                <input type="url" id="settingHaUrl" class="field-input" placeholder="http://homeassistant.local:8123" />
+              </label>
+              <label class="field-group">
+                <span>Home Assistant Long-Lived Token</span>
+                <input type="password" id="settingHaToken" class="field-input" placeholder="eyJ..." />
+              </label>
+              <label class="field-group">
+                <span>PC Ethernet MAC Address (Wake-on-LAN)</span>
+                <input type="text" id="settingPcMac" class="field-input" placeholder="AA:BB:CC:DD:EE:FF" />
+              </label>
+              <div class="form-footer">
+                <button class="btn-primary" type="submit">Save Configuration</button>
+                <span class="save-feedback" id="settingsFeedback"></span>
+              </div>
+            </form>
+          </div>
+
+          <div class="surface-panel">
+            <div class="panel-head">
+              <h2>Command Audit Log</h2>
+              <span class="muted-meta">Live SSE stream</span>
+            </div>
+            <div class="audit-list" id="auditList"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Toast notification area -->
+  <div class="toast-region" id="toastRegion" aria-live="polite"></div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

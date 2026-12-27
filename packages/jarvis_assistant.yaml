@@ -1,0 +1,643 @@
+# ==============================================================================
+# J.A.R.V.I.S. Home Assistant Package
+# File location in Home Assistant: /config/packages/jarvis_assistant.yaml
+#
+# Enable packages in /config/configuration.yaml:
+#   homeassistant:
+#     packages: !include_dir_named packages
+#
+# BEFORE FIRST USE — Replace these placeholder entity IDs with yours:
+#   - Echo media player / satellite:  media_player.echo_jarvis
+#   - Echo ESPHome action prefix:     esphome.echo_jarvis_phone_call
+#   - Echo DND switch:                switch.echo_jarvis_do_not_disturb
+#   - Gemini Search agent ID:         conversation.google_generative_ai_search
+#   - Gemini Primary agent ID:        conversation.google_generative_ai
+#   - Gemini TTS entity (or Piper):   tts.piper  (or tts.google_ai_tts)
+#   - Weather entity:                 weather.forecast_home
+#   - Phone notify service:           notify.mobile_app_my_phone
+#   - Phone battery sensor:           sensor.my_phone_battery_level
+#   - Tablet notify service:          notify.mobile_app_my_tablet
+#   - PC HASS.Agent notify service:   notify.my_pc
+#   - PC HASS.Agent command buttons:  button.my_pc_lock, button.my_pc_sleep,
+#                                     button.my_pc_shutdown, button.my_pc_mute,
+#                                     button.my_pc_play_pause
+# ==============================================================================
+
+wake_on_lan:
+
+# ------------------------------------------------------------------------------
+# 1. HELPERS (State, Notes, Owner Security Lock, Focus Mode)
+# ------------------------------------------------------------------------------
+input_boolean:
+  jarvis_owner_authorized:
+    name: "J.A.R.V.I.S. Owner Authorization"
+    icon: mdi:shield-account
+    initial: false
+
+  jarvis_focus_mode:
+    name: "J.A.R.V.I.S. Focus Mode"
+    icon: mdi:moon-waning-crescent
+    initial: false
+
+  jarvis_morning_briefing_enabled:
+    name: "J.A.R.V.I.S. Morning Briefing Enabled"
+    icon: mdi:weather-sunset-up
+    initial: false
+
+input_text:
+  jarvis_quick_note:
+    name: "J.A.R.V.I.S. Quick Note"
+    icon: mdi:note-text-outline
+    max: 255
+    initial: "No active notes."
+
+  jarvis_voice_passphrase:
+    name: "J.A.R.V.I.S. Voice Passphrase"
+    icon: mdi:form-textbox-password
+    mode: password
+    max: 64
+    initial: "protocol alpha"
+
+  jarvis_pc_mac_address:
+    name: "J.A.R.V.I.S. PC MAC Address"
+    icon: mdi:ethernet
+    max: 32
+    initial: "AA:BB:CC:DD:EE:FF"
+
+  jarvis_last_command_log:
+    name: "J.A.R.V.I.S. Last Command"
+    icon: mdi:console-line
+    max: 255
+    initial: "System initialized."
+
+input_datetime:
+  jarvis_briefing_time:
+    name: "J.A.R.V.I.S. Morning Briefing Time"
+    icon: mdi:clock-outline
+    has_date: false
+    has_time: true
+    initial: "07:30:00"
+
+# ------------------------------------------------------------------------------
+# 2. SCRIPTS EXPOSED AS AI TOOLS TO GOOGLE GEMINI (ASSIST)
+#    After restarting HA, expose each script under:
+#    Settings -> Voice assistants -> Expose -> Assist
+# ------------------------------------------------------------------------------
+script:
+  jarvis_search_google:
+    alias: "Assist: Search Google"
+    description: >-
+      Uses Google Search via a dedicated Gemini Search agent to answer live web
+      questions, current events, real-time facts, news, sports scores, stock
+      prices, or technical/code lookups unrelated to local smart home state.
+    mode: parallel
+    fields:
+      query:
+        name: Query
+        description: The exact question or search query to look up on Google.
+        required: true
+        selector:
+          text:
+    sequence:
+      - action: conversation.process
+        data:
+          agent_id: conversation.google_generative_ai_search
+          text: "{{ query }}"
+        response_variable: search_result
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.jarvis_last_command_log
+        data:
+          value: "{{ ('Search: ' ~ query)[:250] }}"
+      - variables:
+          result:
+            response: "{{ search_result.response.speech.plain.speech | default('No search result returned.') }}"
+      - stop: ""
+        response_variable: result
+
+  jarvis_verify_passphrase:
+    alias: "Assist: Authorize Sensitive Commands"
+    description: >-
+      Verifies the owner's secret voice passphrase to temporarily authorize
+      high-impact actions (PC shutdown/sleep, outgoing phone calls, security
+      changes) for 5 minutes.
+    mode: single
+    fields:
+      passphrase:
+        name: Passphrase
+        description: The secret voice passphrase spoken by the owner.
+        required: true
+        selector:
+          text:
+    sequence:
+      - variables:
+          expected: "{{ states('input_text.jarvis_voice_passphrase') | lower | trim }}"
+          provided: "{{ passphrase | lower | trim }}"
+      - if:
+          - condition: template
+            value_template: "{{ provided == expected and expected != '' }}"
+        then:
+          - action: input_boolean.turn_on
+            target:
+              entity_id: input_boolean.jarvis_owner_authorized
+          - action: input_text.set_value
+            target:
+              entity_id: input_text.jarvis_last_command_log
+            data:
+              value: "Owner authorization granted for 5 minutes."
+          - variables:
+              result:
+                authorized: true
+                message: "Authorization confirmed. Sensitive commands are unlocked for five minutes."
+        else:
+          - action: input_text.set_value
+            target:
+              entity_id: input_text.jarvis_last_command_log
+            data:
+              value: "Failed authorization attempt."
+          - variables:
+              result:
+                authorized: false
+                message: "Passphrase not recognized. Sensitive commands remain locked."
+      - stop: ""
+        response_variable: result
+
+  jarvis_daily_briefing:
+    alias: "Assist: Daily Briefing"
+    description: >-
+      Collects current weather, date/time, saved notes, phone battery level,
+      active lights count, and focus mode state so J.A.R.V.I.S. can deliver a
+      concise spoken daily briefing.
+    mode: single
+    sequence:
+      - variables:
+          weather_state: "{{ states('weather.forecast_home') }}"
+          weather_temp: "{{ state_attr('weather.forecast_home', 'temperature') }}"
+          weather_unit: "{{ state_attr('weather.forecast_home', 'temperature_unit') | default('degrees') }}"
+          phone_battery: "{{ states('sensor.my_phone_battery_level') }}"
+          lights_on: "{{ states.light | selectattr('state', 'eq', 'on') | list | count }}"
+          result:
+            time: "{{ now().strftime('%A, %B %d at %I:%M %p') }}"
+            weather: "{{ weather_state }}, {{ weather_temp }} {{ weather_unit }}"
+            lights_currently_on: "{{ lights_on }}"
+            phone_battery_percent: "{{ phone_battery }}"
+            quick_note: "{{ states('input_text.jarvis_quick_note') }}"
+            focus_mode: "{{ states('input_boolean.jarvis_focus_mode') }}"
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.jarvis_last_command_log
+        data:
+          value: "Delivered daily briefing."
+      - stop: ""
+        response_variable: result
+
+  jarvis_save_note:
+    alias: "Assist: Save Note"
+    description: >-
+      Saves a quick note or reminder to J.A.R.V.I.S. memory and optionally sends
+      a copy to the owner's phone notification tray.
+    mode: queued
+    fields:
+      note:
+        name: Note
+        description: The note or reminder text to save.
+        required: true
+        selector:
+          text:
+      send_to_phone:
+        name: Send to phone
+        description: Set to true to also push the note to the owner's phone.
+        required: false
+        default: true
+        selector:
+          boolean:
+    sequence:
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.jarvis_quick_note
+        data:
+          value: "{{ note[:250] }}"
+      - if:
+          - condition: template
+            value_template: "{{ send_to_phone | default(true) }}"
+        then:
+          - action: notify.mobile_app_my_phone
+            data:
+              title: "J.A.R.V.I.S. Note"
+              message: "{{ note }}"
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.jarvis_last_command_log
+        data:
+          value: "{{ ('Note saved: ' ~ note)[:250] }}"
+      - variables:
+          result:
+            saved: true
+            note: "{{ note }}"
+      - stop: ""
+        response_variable: result
+
+  jarvis_control_pc:
+    alias: "Assist: Control PC"
+    description: >-
+      Controls the owner's PC via Wake-on-LAN and HASS.Agent. Supports actions:
+      wake, lock, sleep, shutdown, mute, play_pause, open_url, notify.
+      Sleep and shutdown require Owner Authorization to be enabled first.
+    mode: single
+    fields:
+      command:
+        name: Command
+        description: >-
+          One of: wake, lock, sleep, shutdown, mute, play_pause, open_url, notify.
+        required: true
+        selector:
+          select:
+            options:
+              - wake
+              - lock
+              - sleep
+              - shutdown
+              - mute
+              - play_pause
+              - open_url
+              - notify
+      payload:
+        name: Payload
+        description: Optional URL (for open_url) or message text (for notify).
+        required: false
+        selector:
+          text:
+    sequence:
+      - variables:
+          cmd: "{{ command | lower | trim }}"
+          is_sensitive: "{{ cmd in ['sleep', 'shutdown'] }}"
+          is_authorized: "{{ is_state('input_boolean.jarvis_owner_authorized', 'on') }}"
+      - if:
+          - condition: template
+            value_template: "{{ is_sensitive and not is_authorized }}"
+        then:
+          - variables:
+              result:
+                ok: false
+                message: "Owner authorization is required before putting the PC to sleep or shutting it down."
+          - stop: ""
+            response_variable: result
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: "{{ cmd == 'wake' }}"
+            sequence:
+              - action: wake_on_lan.send_magic_packet
+                data:
+                  mac: "{{ states('input_text.jarvis_pc_mac_address') }}"
+          - conditions:
+              - condition: template
+                value_template: "{{ cmd == 'lock' }}"
+            sequence:
+              - action: button.press
+                target:
+                  entity_id: button.my_pc_lock
+          - conditions:
+              - condition: template
+                value_template: "{{ cmd == 'sleep' }}"
+            sequence:
+              - action: button.press
+                target:
+                  entity_id: button.my_pc_sleep
+          - conditions:
+              - condition: template
+                value_template: "{{ cmd == 'shutdown' }}"
+            sequence:
+              - action: button.press
+                target:
+                  entity_id: button.my_pc_shutdown
+          - conditions:
+              - condition: template
+                value_template: "{{ cmd == 'mute' }}"
+            sequence:
+              - action: button.press
+                target:
+                  entity_id: button.my_pc_mute
+          - conditions:
+              - condition: template
+                value_template: "{{ cmd == 'play_pause' }}"
+            sequence:
+              - action: button.press
+                target:
+                  entity_id: button.my_pc_play_pause
+          - conditions:
+              - condition: template
+                value_template: "{{ cmd == 'open_url' and (payload | default('')) != '' }}"
+            sequence:
+              - action: notify.my_pc
+                data:
+                  title: "J.A.R.V.I.S."
+                  message: "Opening link on PC"
+                  data:
+                    actions:
+                      - action: URI
+                        title: Open Link
+                        uri: "{{ payload }}"
+          - conditions:
+              - condition: template
+                value_template: "{{ cmd == 'notify' and (payload | default('')) != '' }}"
+            sequence:
+              - action: notify.my_pc
+                data:
+                  title: "J.A.R.V.I.S."
+                  message: "{{ payload }}"
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.jarvis_last_command_log
+        data:
+          value: "{{ ('PC command: ' ~ cmd)[:250] }}"
+      - variables:
+          result:
+            ok: true
+            command: "{{ cmd }}"
+      - stop: ""
+        response_variable: result
+
+  jarvis_control_tablet:
+    alias: "Assist: Control Tablet"
+    description: >-
+      Controls the owner's tablet via the Home Assistant Companion App. Supports
+      actions: wake_screen, open_dashboard, open_url, notify, speak.
+    mode: single
+    fields:
+      command:
+        name: Command
+        description: "One of: wake_screen, open_dashboard, open_url, notify, speak."
+        required: true
+        selector:
+          select:
+            options:
+              - wake_screen
+              - open_dashboard
+              - open_url
+              - notify
+              - speak
+      payload:
+        name: Payload
+        description: Optional URL, dashboard path (e.g. /lovelace-jarvis/0), or message text.
+        required: false
+        selector:
+          text:
+    sequence:
+      - variables:
+          cmd: "{{ command | lower | trim }}"
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: "{{ cmd == 'wake_screen' }}"
+            sequence:
+              - action: notify.mobile_app_my_tablet
+                data:
+                  message: command_screen_on
+                  data:
+                    command: keep_screen_on
+          - conditions:
+              - condition: template
+                value_template: "{{ cmd == 'open_dashboard' }}"
+            sequence:
+              - action: notify.mobile_app_my_tablet
+                data:
+                  message: command_webview
+                  data:
+                    command: "{{ payload | default('/lovelace-jarvis/0') }}"
+          - conditions:
+              - condition: template
+                value_template: "{{ cmd == 'open_url' and (payload | default('')) != '' }}"
+            sequence:
+              - action: notify.mobile_app_my_tablet
+                data:
+                  message: command_activity
+                  data:
+                    intent_action: android.intent.action.VIEW
+                    intent_uri: "{{ payload }}"
+          - conditions:
+              - condition: template
+                value_template: "{{ cmd == 'speak' and (payload | default('')) != '' }}"
+            sequence:
+              - action: notify.mobile_app_my_tablet
+                data:
+                  message: TTS
+                  data:
+                    tts_text: "{{ payload }}"
+                    media_stream: alarm_stream_max
+          - conditions:
+              - condition: template
+                value_template: "{{ cmd == 'notify' and (payload | default('')) != '' }}"
+            sequence:
+              - action: notify.mobile_app_my_tablet
+                data:
+                  title: "J.A.R.V.I.S."
+                  message: "{{ payload }}"
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.jarvis_last_command_log
+        data:
+          value: "{{ ('Tablet command: ' ~ cmd)[:250] }}"
+      - variables:
+          result:
+            ok: true
+            command: "{{ cmd }}"
+      - stop: ""
+        response_variable: result
+
+  jarvis_phone_action:
+    alias: "Assist: Control or Notify Phone"
+    description: >-
+      Interacts with the owner's smartphone via the Home Assistant Companion App.
+      Supports: notify (push message), send_url (open/send link), find_phone
+      (loud critical alert even if muted), and status (battery level).
+    mode: single
+    fields:
+      command:
+        name: Command
+        description: "One of: notify, send_url, find_phone, status."
+        required: true
+        selector:
+          select:
+            options:
+              - notify
+              - send_url
+              - find_phone
+              - status
+      payload:
+        name: Payload
+        description: Message text or URL (for notify or send_url).
+        required: false
+        selector:
+          text:
+    sequence:
+      - variables:
+          cmd: "{{ command | lower | trim }}"
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: "{{ cmd == 'notify' }}"
+            sequence:
+              - action: notify.mobile_app_my_phone
+                data:
+                  title: "J.A.R.V.I.S."
+                  message: "{{ payload | default('Ping from J.A.R.V.I.S.') }}"
+          - conditions:
+              - condition: template
+                value_template: "{{ cmd == 'send_url' and (payload | default('')) != '' }}"
+            sequence:
+              - action: notify.mobile_app_my_phone
+                data:
+                  title: "J.A.R.V.I.S. Link"
+                  message: "Tap to open the requested link."
+                  data:
+                    url: "{{ payload }}"
+                    clickAction: "{{ payload }}"
+          - conditions:
+              - condition: template
+                value_template: "{{ cmd == 'find_phone' }}"
+            sequence:
+              - action: notify.mobile_app_my_phone
+                data:
+                  title: "J.A.R.V.I.S. Locate Phone"
+                  message: "Your phone is right here, Sir."
+                  data:
+                    ttl: 0
+                    priority: high
+                    channel: alarm_stream
+                    push:
+                      sound:
+                        name: default
+                        critical: 1
+                        volume: 1.0
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.jarvis_last_command_log
+        data:
+          value: "{{ ('Phone command: ' ~ cmd)[:250] }}"
+      - variables:
+          result:
+            ok: true
+            command: "{{ cmd }}"
+            battery_percent: "{{ states('sensor.my_phone_battery_level') }}"
+      - stop: ""
+        response_variable: result
+
+  jarvis_echo_phone_call:
+    alias: "Assist: Make Phone Call on Echo"
+    description: >-
+      Places a hands-free phone call through the Bluetooth-paired phone using
+      echo-dot-assist (HFP). Requires Owner Authorization to be enabled first.
+    mode: single
+    fields:
+      phone_number:
+        name: Phone Number
+        description: Full phone number to dial (e.g. +15550100).
+        required: true
+        selector:
+          text:
+    sequence:
+      - if:
+          - condition: state
+            entity_id: input_boolean.jarvis_owner_authorized
+            state: "off"
+        then:
+          - variables:
+              result:
+                ok: false
+                message: "Owner authorization is locked. Please confirm with your passphrase before I place an outgoing call."
+          - stop: ""
+            response_variable: result
+      - action: esphome.echo_jarvis_phone_call
+        data:
+          number: "{{ phone_number }}"
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.jarvis_last_command_log
+        data:
+          value: "{{ ('Dialed via Echo: ' ~ phone_number)[:250] }}"
+      - variables:
+          result:
+            ok: true
+            dialed: "{{ phone_number }}"
+      - stop: ""
+        response_variable: result
+
+# ------------------------------------------------------------------------------
+# 3. AUTOMATIONS (Auto-Relock Security, Focus Mode Sync, Morning Briefing)
+# ------------------------------------------------------------------------------
+automation:
+  - id: jarvis_auto_relock_owner_auth
+    alias: "J.A.R.V.I.S. — Auto-Relock Owner Authorization"
+    description: Automatically re-locks sensitive commands 5 minutes after authorization.
+    mode: restart
+    triggers:
+      - trigger: state
+        entity_id: input_boolean.jarvis_owner_authorized
+        to: "on"
+        for:
+          minutes: 5
+    actions:
+      - action: input_boolean.turn_off
+        target:
+          entity_id: input_boolean.jarvis_owner_authorized
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.jarvis_last_command_log
+        data:
+          value: "Owner authorization automatically re-locked."
+
+  - id: jarvis_focus_mode_sync
+    alias: "J.A.R.V.I.S. — Sync Focus Mode to Echo & Devices"
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: input_boolean.jarvis_focus_mode
+    actions:
+      - if:
+          - condition: state
+            entity_id: input_boolean.jarvis_focus_mode
+            state: "on"
+        then:
+          - action: switch.turn_on
+            target:
+              entity_id: switch.echo_jarvis_do_not_disturb
+            continue_on_error: true
+          - action: notify.mobile_app_my_phone
+            data:
+              title: "J.A.R.V.I.S."
+              message: "Focus mode engaged. Non-urgent announcements paused."
+            continue_on_error: true
+        else:
+          - action: switch.turn_off
+            target:
+              entity_id: switch.echo_jarvis_do_not_disturb
+            continue_on_error: true
+
+  - id: jarvis_morning_briefing_schedule
+    alias: "J.A.R.V.I.S. — Scheduled Morning Briefing"
+    mode: single
+    triggers:
+      - trigger: time
+        at: input_datetime.jarvis_briefing_time
+    conditions:
+      - condition: state
+        entity_id: input_boolean.jarvis_morning_briefing_enabled
+        state: "on"
+      - condition: state
+        entity_id: input_boolean.jarvis_focus_mode
+        state: "off"
+    actions:
+      - action: conversation.process
+        data:
+          agent_id: conversation.google_generative_ai
+          text: >-
+            Good morning Jarvis. Run my daily briefing tool and deliver a brief,
+            polished 3-sentence morning status report aloud.
+        response_variable: briefing
+      - action: tts.speak
+        target:
+          entity_id: tts.piper
+        data:
+          media_player_entity_id: media_player.echo_jarvis
+          message: "{{ briefing.response.speech.plain.speech }}"

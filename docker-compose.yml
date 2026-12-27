@@ -1,0 +1,57 @@
+services:
+  jarvis-server:
+    build: .
+    container_name: jarvis-core
+    restart: unless-stopped
+    ports:
+      - "${JARVIS_PORT:-8787}:8787"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      - JARVIS_PORT=8787
+      - JARVIS_HOST=0.0.0.0
+    volumes:
+      - ./data:/app/data
+
+  homeassistant:
+    image: ghcr.io/home-assistant/home-assistant:stable
+    container_name: jarvis-homeassistant
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      - TZ=America/Los_Angeles
+    volumes:
+      - ./ha-config:/config
+      - ./packages:/config/packages:ro
+      - ./dashboards:/config/jarvis-dashboards:ro
+
+  piper:
+    image: rhasspy/wyoming-piper:latest
+    container_name: jarvis-piper-tts
+    restart: unless-stopped
+    command: --voice en_GB-alan-medium
+    ports:
+      - "10200:10200"
+    volumes:
+      - ./wyoming-data/piper:/data
+
+  whisper:
+    image: rhasspy/wyoming-whisper:latest
+    container_name: jarvis-whisper-stt
+    restart: unless-stopped
+    command: --model base-int8 --language en
+    ports:
+      - "10300:10300"
+    volumes:
+      - ./wyoming-data/whisper:/data
+
+  openwakeword:
+    image: rhasspy/wyoming-openwakeword:latest
+    container_name: jarvis-openwakeword
+    restart: unless-stopped
+    command: --preload-model hey_jarvis
+    ports:
+      - "10400:10400"
+    volumes:
+      - ./wyoming-data/openwakeword:/data
