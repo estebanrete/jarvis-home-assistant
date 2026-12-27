@@ -2,6 +2,9 @@ const ui = {
   tabs: document.querySelectorAll('.nav-tab'),
   panels: document.querySelectorAll('.tab-panel'),
   engineStatusLabel: document.getElementById('engineStatusLabel'),
+  deviceRoleSelect: document.getElementById('deviceRoleSelect'),
+  geminiBanner: document.getElementById('geminiBanner'),
+  bannerGoSetupBtn: document.getElementById('bannerGoSetupBtn'),
   authStatusBtn: document.getElementById('authStatusBtn'),
   authDot: document.getElementById('authDot'),
   authStatusText: document.getElementById('authStatusText'),
@@ -12,13 +15,17 @@ const ui = {
   acousticCanvas: document.getElementById('acousticCanvas'),
   listenBtn: document.getElementById('listenBtn'),
   wakeWordBtn: document.getElementById('wakeWordBtn'),
+  recordAudioBtn: document.getElementById('recordAudioBtn'),
   brainModeBadge: document.getElementById('brainModeBadge'),
+  connectedClientsBadge: document.getElementById('connectedClientsBadge'),
   haModeBadge: document.getElementById('haModeBadge'),
   focusModeValue: document.getElementById('focusModeValue'),
   activeTimerCount: document.getElementById('activeTimerCount'),
   chatTranscript: document.getElementById('chatTranscript'),
   chatForm: document.getElementById('chatForm'),
   chatInput: document.getElementById('chatInput'),
+  lanHostMeta: document.getElementById('lanHostMeta'),
+  lanUrlList: document.getElementById('lanUrlList'),
   deviceGrid: document.getElementById('deviceGrid'),
   entityGrid: document.getElementById('entityGrid'),
   toggleFocusBtn: document.getElementById('toggleFocusBtn'),
@@ -41,23 +48,48 @@ const ui = {
   settingHaUrl: document.getElementById('settingHaUrl'),
   settingHaToken: document.getElementById('settingHaToken'),
   settingPcMac: document.getElementById('settingPcMac'),
+  testGeminiBtn: document.getElementById('testGeminiBtn'),
   settingsFeedback: document.getElementById('settingsFeedback'),
   auditList: document.getElementById('auditList'),
   toastRegion: document.getElementById('toastRegion'),
 };
 
+function detectDefaultDeviceRole() {
+  try {
+    const saved = localStorage.getItem('jarvis_device_role');
+    if (saved && ['pc', 'phone', 'tablet'].includes(saved)) return saved;
+  } catch {
+    // ignore
+  }
+  const ua = navigator.userAgent || '';
+  if (/iPad|Tablet|PlayBook|Silk/i.test(ua) || (/Android/i.test(ua) && !/Mobile/i.test(ua))) {
+    return 'tablet';
+  }
+  if (/iPhone|iPod|Android.*Mobile|Windows Phone/i.test(ua)) {
+    return 'phone';
+  }
+  return 'pc';
+}
+
 let appState = null;
+let deviceRole = detectDefaultDeviceRole();
 let voiceOutputEnabled = true;
 let wakeWordEnabled = false;
-let visualMode = 'standby'; // standby | listening | thinking | speaking
+let isSpeaking = false;
+let visualMode = 'standby';
 let recognition = null;
+let eventSource = null;
+let mediaRecorder = null;
+let recordedChunks = [];
+
+ui.deviceRoleSelect.value = deviceRole;
 
 function showToast(text) {
   const el = document.createElement('div');
   el.className = 'toast';
   el.textContent = text;
   ui.toastRegion.appendChild(el);
-  setTimeout(() => el.remove(), 3800);
+  setTimeout(() => el.remove(), 4200);
 }
 
 function formatClock(ms) {
@@ -72,9 +104,31 @@ function setVisualMode(mode) {
   ui.coreStateText.textContent = mode.toUpperCase();
 }
 
+function restartWakeLoopSoon() {
+  if (!wakeWordEnabled || !recognition || isSpeaking) return;
+  setTimeout(() => {
+    if (!wakeWordEnabled || isSpeaking) return;
+    try {
+      recognition.start();
+    } catch {
+      // already listening
+    }
+  }, 350);
+}
+
 function speakBritish(text) {
-  if (!voiceOutputEnabled || !('speechSynthesis' in window) || !text) return;
+  if (!voiceOutputEnabled || !('speechSynthesis' in window) || !text) {
+    setVisualMode(wakeWordEnabled ? 'listening' : 'standby');
+    return;
+  }
   try {
+    if (recognition && wakeWordEnabled) {
+      try {
+        recognition.stop();
+      } catch {
+        // ignore
+      }
+    }
     window.speechSynthesis.cancel();
     const utter = new SpeechSynthesisUtterance(text);
     const voices = window.speechSynthesis.getVoices();
@@ -86,33 +140,48 @@ function speakBritish(text) {
     utter.lang = 'en-GB';
     utter.rate = 1.02;
     utter.pitch = 0.94;
-    utter.onstart = () => setVisualMode('speaking');
-    utter.onend = () => setVisualMode(wakeWordEnabled ? 'listening' : 'standby');
-    utter.onerror = () => setVisualMode(wakeWordEnabled ? 'listening' : 'standby');
+    utter.onstart = () => {
+      isSpeaking = true;
+      setVisualMode('speaking');
+    };
+    utter.onend = () => {
+      isSpeaking = false;
+      setVisualMode(wakeWordEnabled ? 'listening' : 'standby');
+      restartWakeLoopSoon();
+    };
+    utter.onerror = () => {
+      isSpeaking = false;
+      setVisualMode(wakeWordEnabled ? 'listening' : 'standby');
+      restartWakeLoopSoon();
+    };
     window.speechSynthesis.speak(utter);
   } catch {
-    // Ignore browser speech synthesis restriction
+    isSpeaking = false;
+    setVisualMode(wakeWordEnabled ? 'listening' : 'standby');
   }
 }
 
-function playChime() {
+function playChime(repeat = 1) {
   try {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx) return;
     const ctx = new AudioCtx();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(660, ctx.currentTime);
-    osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.18);
-    gain.gain.setValueAtTime(0.12, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.45);
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start();
-    osc.stop(ctx.currentTime + 0.46);
+    for (let i = 0; i < repeat; i += 1) {
+      const start = ctx.currentTime + i * 0.45;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(660, start);
+      osc.frequency.exponentialRampToValueAtTime(920, start + 0.18);
+      gain.gain.setValueAtTime(0.16, start);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.4);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(start);
+      osc.stop(start + 0.41);
+    }
   } catch {
-    // AudioContext blocked until interaction
+    // ignore autoplay block
   }
 }
 
@@ -178,6 +247,61 @@ function escapeHtml(str) {
     .replace(/"/g, '&quot;');
 }
 
+function renderLanConnectPanel(runtime) {
+  const lan = runtime?.lan;
+  if (!lan) return;
+  ui.lanHostMeta.textContent = `${lan.hostname || 'Host'} (${lan.platform || 'local'})`;
+
+  const rows = [];
+  for (const u of lan.httpsUrls || []) {
+    rows.push({
+      label: 'Phone / Tablet (Voice Mic Enabled)',
+      url: u,
+      note: 'Accept local cert once to enable mic over Wi-Fi',
+    });
+  }
+  for (const u of lan.httpUrls || []) {
+    rows.push({
+      label: 'LAN Fast Access (HTTP)',
+      url: u,
+      note: 'Open on any browser on your home Wi-Fi',
+    });
+  }
+  if (rows.length === 0) {
+    rows.push({
+      label: 'Local Host',
+      url: window.location.origin,
+      note: 'Running on this device',
+    });
+  }
+
+  ui.lanUrlList.innerHTML = rows
+    .map(
+      (r) => `
+      <div class="lan-url-row">
+        <div>
+          <span class="lan-url-label">${escapeHtml(r.label)}:</span>
+          <strong>${escapeHtml(r.url)}</strong>
+          <span class="lan-url-label"> — ${escapeHtml(r.note)}</span>
+        </div>
+        <button class="btn-secondary btn-sm" data-copy-url="${escapeHtml(r.url)}" type="button">Copy URL</button>
+      </div>`,
+    )
+    .join('');
+
+  ui.lanUrlList.querySelectorAll('[data-copy-url]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const targetUrl = btn.getAttribute('data-copy-url');
+      try {
+        await navigator.clipboard.writeText(targetUrl);
+        showToast(`Copied: ${targetUrl}`);
+      } catch {
+        showToast(targetUrl);
+      }
+    });
+  });
+}
+
 function renderConversation(messages) {
   ui.chatTranscript.innerHTML = '';
   for (const m of messages || []) {
@@ -201,12 +325,13 @@ function renderConversation(messages) {
   ui.chatTranscript.scrollTop = ui.chatTranscript.scrollHeight;
 }
 
-function renderDevices(devices) {
+function renderDevices(devices, connectedBrowsers) {
   const d = devices || {};
   const pc = d.pc || {};
   const echo = d.echo || {};
   const tablet = d.tablet || {};
   const phone = d.phone || {};
+  const counts = connectedBrowsers?.counts || { pc: 0, phone: 0, tablet: 0 };
 
   ui.deviceGrid.innerHTML = `
     <div class="device-card">
@@ -214,7 +339,7 @@ function renderDevices(devices) {
         <h3 class="device-name">${escapeHtml(echo.name || 'Echo J.A.R.V.I.S.')}</h3>
         <span class="state-badge active-state">${escapeHtml(echo.status || 'ready')}</span>
       </div>
-      <p class="device-meta">echo-dot-assist (ESPHome + Bluetooth HFP)</p>
+      <p class="device-meta">Bluetooth Speaker OR echo-dot-assist (HFP)</p>
       <div class="dial-row">
         <input type="tel" id="echoDialNumber" class="field-input" placeholder="+15550100" />
         <button class="btn-secondary btn-sm" id="echoCallBtn" type="button">Call via Echo</button>
@@ -224,9 +349,9 @@ function renderDevices(devices) {
     <div class="device-card">
       <div class="device-head">
         <h3 class="device-name">${escapeHtml(pc.name || 'Primary Workstation')}</h3>
-        <span class="state-badge ${pc.status === 'online' ? 'active-state' : ''}">${escapeHtml(pc.status || 'standby')}</span>
+        <span class="state-badge active-state">${counts.pc > 0 ? `live (${counts.pc})` : escapeHtml(pc.status || 'ready')}</span>
       </div>
-      <p class="device-meta">${escapeHtml(pc.os || 'Windows / Linux / macOS')}${pc.cpuPercent != null ? ` · CPU ${pc.cpuPercent}%` : ''}${pc.memoryPercent != null ? ` · RAM ${pc.memoryPercent}%` : ''}</p>
+      <p class="device-meta">Direct Host Execution + PC Agent${pc.cpuPercent != null ? ` · CPU ${pc.cpuPercent}%` : ''}</p>
       <div class="action-row">
         <button class="btn-secondary btn-sm" data-pc-cmd="wake" type="button">Wake (WoL)</button>
         <button class="btn-secondary btn-sm" data-pc-cmd="lock" type="button">Lock</button>
@@ -240,12 +365,12 @@ function renderDevices(devices) {
     <div class="device-card">
       <div class="device-head">
         <h3 class="device-name">${escapeHtml(tablet.name || 'Desk HUD Tablet')}</h3>
-        <span class="state-badge active-state">${escapeHtml(tablet.status || 'ready')}</span>
+        <span class="state-badge ${counts.tablet > 0 ? 'active-state' : ''}">${counts.tablet > 0 ? `connected (${counts.tablet})` : 'open URL on tablet'}</span>
       </div>
-      <p class="device-meta">Companion App · Screen ${tablet.screenOn ? 'On' : 'Standby'}</p>
+      <p class="device-meta">Live Browser HUD + Companion App</p>
       <div class="action-row">
         <button class="btn-secondary btn-sm" data-tablet-cmd="wake_screen" type="button">Wake Screen</button>
-        <button class="btn-secondary btn-sm" data-tablet-cmd="open_dashboard" type="button">Open HUD</button>
+        <button class="btn-secondary btn-sm" data-tablet-cmd="speak" type="button">Speak Test</button>
         <button class="btn-secondary btn-sm" data-tablet-cmd="notify" type="button">Ping Tablet</button>
       </div>
     </div>
@@ -253,9 +378,9 @@ function renderDevices(devices) {
     <div class="device-card">
       <div class="device-head">
         <h3 class="device-name">${escapeHtml(phone.name || 'Owner Phone')}</h3>
-        <span class="state-badge active-state">${phone.batteryPercent != null ? `${phone.batteryPercent}%` : escapeHtml(phone.status || 'connected')}</span>
+        <span class="state-badge ${counts.phone > 0 ? 'active-state' : ''}">${counts.phone > 0 ? `connected (${counts.phone})` : 'open URL on phone'}</span>
       </div>
-      <p class="device-meta">Companion App + Echo Bluetooth Link</p>
+      <p class="device-meta">Live Browser HUD + Companion App</p>
       <div class="action-row">
         <button class="btn-primary btn-sm" data-phone-cmd="find_phone" type="button">Find My Phone</button>
         <button class="btn-secondary btn-sm" data-phone-cmd="notify" type="button">Send Ping</button>
@@ -266,14 +391,14 @@ function renderDevices(devices) {
   ui.deviceGrid.querySelectorAll('[data-pc-cmd]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const cmd = btn.getAttribute('data-pc-cmd');
-      runDirectTool('control_pc', { command: cmd }, `PC command dispatched: ${cmd}`);
+      runDirectTool('control_pc', { command: cmd }, `PC command executed: ${cmd}`);
     });
   });
 
   ui.deviceGrid.querySelectorAll('[data-tablet-cmd]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const cmd = btn.getAttribute('data-tablet-cmd');
-      const payload = cmd === 'notify' ? 'J.A.R.V.I.S. ping from command center.' : '/lovelace-jarvis/jarvis-hud';
+      const payload = cmd === 'speak' ? 'Tablet audio link verified, Sir.' : 'J.A.R.V.I.S. ping from command center.';
       runDirectTool('control_tablet', { command: cmd, payload }, `Tablet command dispatched: ${cmd}`);
     });
   });
@@ -466,8 +591,10 @@ function applyState(state) {
 
   ui.engineStatusLabel.textContent = rt.geminiConfigured
     ? `Gemini Live (${rt.geminiModel})`
-    : 'Local Command Engine · Ready for Gemini Key';
+    : 'Local Command Engine · Add Gemini Key for Full AI';
+  ui.geminiBanner.classList.toggle('hidden', Boolean(rt.geminiConfigured));
   ui.brainModeBadge.textContent = rt.geminiConfigured ? `Gemini (${rt.geminiModel})` : 'Local Engine';
+  ui.connectedClientsBadge.textContent = `${rt.connectedBrowsers?.total ?? 1} live`;
   ui.haModeBadge.textContent = rt.homeAssistantConfigured ? 'Live HA' : 'Local Simulation';
   ui.focusModeValue.textContent = settings.focusMode ? 'Engaged' : 'Off';
 
@@ -484,19 +611,51 @@ function applyState(state) {
   if (document.activeElement !== ui.settingPcMac) ui.settingPcMac.value = settings.pcMacAddress || '';
   if (document.activeElement !== ui.settingHaUrl && rt.homeAssistantUrl) ui.settingHaUrl.value = rt.homeAssistantUrl;
 
+  renderLanConnectPanel(rt);
   renderConversation(state.conversation);
-  renderDevices(state.devices);
+  renderDevices(state.devices, rt.connectedBrowsers);
   renderSmartHome(state.smartHome);
   renderTimers(state.timers);
   renderNotes(state.notes);
   renderAuditLog(state.auditLog);
 }
 
+/* Execute live commands targeted at THIS device (Phone / Tablet) */
+function handleIncomingDeviceCommand(ev) {
+  if (!ev || ev.deviceId !== deviceRole) return;
+  const { command, payload } = ev;
+
+  if (command === 'find_phone') {
+    playChime(4);
+    if (navigator.vibrate) navigator.vibrate([400, 150, 400, 150, 400]);
+    showToast('J.A.R.V.I.S. LOCATE ALERT: Your phone is right here, Sir!');
+    speakBritish('Your phone is right here, Sir!');
+    return;
+  }
+
+  if ((command === 'send_url' || command === 'open_url') && payload) {
+    showToast(`J.A.R.V.I.S. sent link: ${payload}`);
+    window.open(payload, '_blank', 'noopener');
+    return;
+  }
+
+  if (command === 'speak' && payload) {
+    showToast(`J.A.R.V.I.S.: ${payload}`);
+    speakBritish(payload);
+    return;
+  }
+
+  if (command === 'notify' && payload) {
+    playChime(1);
+    showToast(payload);
+  }
+}
+
 /* Browser Voice Recognition (Push-to-Talk & Hands-Free Wake Word) */
 function setupSpeechRecognition() {
   const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SpeechRec) {
-    ui.listenBtn.textContent = 'Mic Unavailable in Browser';
+    ui.listenBtn.textContent = 'Use Record Audio or Text';
     ui.listenBtn.disabled = true;
     ui.wakeWordBtn.disabled = true;
     return;
@@ -511,36 +670,21 @@ function setupSpeechRecognition() {
   recognition.onerror = (event) => {
     const code = event?.error || 'unknown';
     if (code === 'not-allowed' || code === 'service-not-allowed') {
-      showToast('Microphone blocked — allow mic access in Chrome or type your command below.');
+      showToast('Microphone blocked — open HTTPS (:8443) on phone/tablet or allow mic in Chrome.');
       wakeWordEnabled = false;
       ui.wakeWordBtn.textContent = 'Hands-Free "Hey Jarvis": Off';
       setVisualMode('standby');
       return;
     }
     if (code !== 'no-speech' && code !== 'aborted') {
-      showToast(`Voice input notice (${code}) — Chrome on 127.0.0.1 works best for mic.`);
+      showToast(`Voice notice (${code}) — try Record Audio (Gemini) or Chrome.`);
     }
-    if (wakeWordEnabled) {
-      setTimeout(() => {
-        try {
-          recognition.start();
-        } catch {
-          // ignore restart race
-        }
-      }, 800);
-    } else {
-      setVisualMode('standby');
-    }
+    restartWakeLoopSoon();
+    if (!wakeWordEnabled) setVisualMode('standby');
   };
   recognition.onend = () => {
-    if (wakeWordEnabled) {
-      setTimeout(() => {
-        try {
-          recognition.start();
-        } catch {
-          // ignore
-        }
-      }, 300);
+    if (wakeWordEnabled && !isSpeaking) {
+      restartWakeLoopSoon();
     } else if (visualMode === 'listening') {
       setVisualMode('standby');
     }
@@ -549,7 +693,7 @@ function setupSpeechRecognition() {
     const transcript = event.results?.[0]?.[0]?.transcript?.trim();
     if (!transcript) return;
     if (wakeWordEnabled) {
-      const wakeMatch = transcript.match(/^(?:hey\s+)?jarvis[\s,]*(.*)$/i);
+      const wakeMatch = transcript.match(/^(?:hey\s+|ok\s+|okay\s+)?jarvis[\s,:-]*(.*)$/i);
       if (!wakeMatch) return;
       const command = wakeMatch[1]?.trim() || 'Hello Jarvis';
       sendChatMessage(command);
@@ -557,6 +701,61 @@ function setupSpeechRecognition() {
       sendChatMessage(transcript);
     }
   };
+}
+
+/* Universal Audio Recorder -> Gemini /api/voice (Works on iOS Safari, Chrome, Android, Mac, Windows) */
+async function toggleAudioRecording() {
+  if (mediaRecorder && mediaRecorder.state === 'recording') {
+    mediaRecorder.stop();
+    ui.recordAudioBtn.textContent = 'Record Audio (Gemini)';
+    ui.recordAudioBtn.classList.remove('btn-recording');
+    return;
+  }
+  if (!navigator.mediaDevices?.getUserMedia) {
+    showToast('Microphone requires HTTPS (:8443) on phone/tablet or 127.0.0.1 on this Mac.');
+    return;
+  }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    recordedChunks = [];
+    const mimeType = MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : 'audio/mp4';
+    mediaRecorder = new MediaRecorder(stream, { mimeType });
+    mediaRecorder.ondataavailable = (ev) => {
+      if (ev.data.size > 0) recordedChunks.push(ev.data);
+    };
+    mediaRecorder.onstop = async () => {
+      stream.getTracks().forEach((t) => t.stop());
+      const blob = new Blob(recordedChunks, { type: mimeType });
+      const reader = new FileReader();
+      reader.onloadend = async () => {
+        const base64 = String(reader.result || '').split(',')[1] || '';
+        if (!base64) return;
+        setVisualMode('thinking');
+        try {
+          const data = await apiJson('/api/voice', {
+            method: 'POST',
+            body: JSON.stringify({ audioBase64: base64, mimeType }),
+          });
+          if (data.state) applyState(data.state);
+          if (data.message?.text) speakBritish(data.message.text);
+          else {
+            showToast('No speech detected — please try again.');
+            setVisualMode('standby');
+          }
+        } catch (err) {
+          showToast(err.message);
+          setVisualMode('standby');
+        }
+      };
+      reader.readAsDataURL(blob);
+    };
+    mediaRecorder.start();
+    setVisualMode('listening');
+    ui.recordAudioBtn.textContent = 'Stop & Send Voice';
+    ui.recordAudioBtn.classList.add('btn-recording');
+  } catch {
+    showToast('Microphone permission denied — allow mic access in browser settings.');
+  }
 }
 
 /* Precision Acoustic Core Canvas */
@@ -582,14 +781,12 @@ function startAcousticVisualizer() {
             ? '#d9c27a'
             : 'rgba(229, 169, 60, 0.55)';
 
-    // Outer calibrated dial ring
     ctx.beginPath();
     ctx.arc(cx, cy, 108, 0, Math.PI * 2);
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
     ctx.lineWidth = 1;
     ctx.stroke();
 
-    // Segmented rotating telemetry arc
     const segments = 24;
     for (let i = 0; i < segments; i += 1) {
       const a0 = (i / segments) * Math.PI * 2 + phase * 0.25;
@@ -605,7 +802,6 @@ function startAcousticVisualizer() {
       ctx.stroke();
     }
 
-    // Inner tactile breathing ring
     const innerR = 68 + Math.sin(phase) * (visualMode === 'standby' ? 1.8 : 4.5);
     ctx.beginPath();
     ctx.arc(cx, cy, innerR, 0, Math.PI * 2);
@@ -613,7 +809,6 @@ function startAcousticVisualizer() {
     ctx.lineWidth = 2;
     ctx.stroke();
 
-    // Subtle dark center disc
     ctx.beginPath();
     ctx.arc(cx, cy, 58, 0, Math.PI * 2);
     ctx.fillStyle = 'rgba(11, 14, 19, 0.85)';
@@ -631,6 +826,22 @@ ui.tabs.forEach((tab) => {
     ui.tabs.forEach((t) => t.classList.toggle('active', t === tab));
     ui.panels.forEach((p) => p.classList.toggle('active', p.id === `panel-${target}`));
   });
+});
+
+ui.bannerGoSetupBtn.addEventListener('click', () => {
+  document.getElementById('tabSecurity').click();
+  ui.settingGeminiKey.focus();
+});
+
+ui.deviceRoleSelect.addEventListener('change', () => {
+  deviceRole = ui.deviceRoleSelect.value;
+  try {
+    localStorage.setItem('jarvis_device_role', deviceRole);
+  } catch {
+    // ignore
+  }
+  showToast(`Device identified as: ${deviceRole.toUpperCase()}`);
+  connectEventStream();
 });
 
 ui.authStatusBtn.addEventListener('click', () => {
@@ -663,12 +874,14 @@ ui.wakeWordBtn.addEventListener('click', () => {
     } catch {
       // already started
     }
-    showToast('Listening for "Hey Jarvis..." in your browser.');
+    showToast('Hands-free listening active — say "Hey Jarvis" followed by your command.');
   } else {
     recognition.stop();
     setVisualMode('standby');
   }
 });
+
+ui.recordAudioBtn.addEventListener('click', () => toggleAudioRecording());
 
 ui.chatForm.addEventListener('submit', (e) => {
   e.preventDefault();
@@ -701,7 +914,7 @@ ui.noteForm.addEventListener('submit', (e) => {
   const text = ui.noteTextInput.value.trim();
   if (!text) return;
   ui.noteTextInput.value = '';
-  runDirectTool('save_note', { text, send_to_phone: true }, 'Note saved and pushed to phone.');
+  runDirectTool('save_note', { text, send_to_phone: true }, 'Note saved and synced.');
 });
 
 ui.unlockForm.addEventListener('submit', async (e) => {
@@ -747,9 +960,29 @@ ui.settingsForm.addEventListener('submit', async (e) => {
     ui.settingGeminiKey.value = '';
     ui.settingHaToken.value = '';
     if (data.state) applyState(data.state);
-    ui.settingsFeedback.textContent = 'Saved.';
-    setTimeout(() => (ui.settingsFeedback.textContent = ''), 2500);
+    ui.settingsFeedback.textContent = 'Saved to .env';
+    showToast('Configuration saved permanently.');
+    setTimeout(() => (ui.settingsFeedback.textContent = ''), 3000);
   } catch (err) {
+    showToast(err.message);
+  }
+});
+
+ui.testGeminiBtn.addEventListener('click', async () => {
+  ui.settingsFeedback.textContent = 'Testing Gemini...';
+  try {
+    const res = await apiJson('/api/gemini/test', {
+      method: 'POST',
+      body: JSON.stringify({
+        geminiApiKey: ui.settingGeminiKey.value.trim() || undefined,
+        geminiModel: ui.settingGeminiModel.value.trim() || undefined,
+      }),
+    });
+    ui.settingsFeedback.textContent = `Connected (${res.model})`;
+    showToast(`Gemini Connected: ${res.reply}`);
+    speakBritish(res.reply);
+  } catch (err) {
+    ui.settingsFeedback.textContent = 'Connection failed';
     showToast(err.message);
   }
 });
@@ -764,18 +997,33 @@ setInterval(() => {
 }, 1000);
 
 function connectEventStream() {
-  const es = new EventSource('/api/events');
-  es.addEventListener('state', (ev) => {
+  if (eventSource) {
+    try {
+      eventSource.close();
+    } catch {
+      // ignore
+    }
+  }
+  const qs = new URLSearchParams({ device: deviceRole, name: `${deviceRole}-browser` });
+  eventSource = new EventSource(`/api/events?${qs.toString()}`);
+  eventSource.addEventListener('state', (ev) => {
     try {
       applyState(JSON.parse(ev.data));
     } catch {
-      // ignore malformed event
+      // ignore
     }
   });
-  es.addEventListener('timers_completed', (ev) => {
+  eventSource.addEventListener('device_command', (ev) => {
+    try {
+      handleIncomingDeviceCommand(JSON.parse(ev.data));
+    } catch {
+      // ignore
+    }
+  });
+  eventSource.addEventListener('timers_completed', (ev) => {
     try {
       const done = JSON.parse(ev.data);
-      playChime();
+      playChime(2);
       const labels = done.map((t) => t.label).join(', ');
       showToast(`Timer complete: ${labels}`);
       speakBritish(`Excuse me, Sir. Your timer for ${labels} is complete.`);

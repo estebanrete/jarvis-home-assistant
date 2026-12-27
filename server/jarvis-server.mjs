@@ -1,11 +1,14 @@
 import fs from 'node:fs/promises';
 import http from 'node:http';
+import https from 'node:https';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { processJarvisInput } from './brain.mjs';
+import { processJarvisInput, testGeminiConnection, transcribeAudioWithGemini } from './brain.mjs';
 import { HomeAssistantBridge } from './home-assistant.mjs';
+import { getLanUrls } from './host-control.mjs';
 import { JarvisStore } from './store.mjs';
+import { ensureLocalTlsCert } from './tls.mjs';
 import { executeJarvisTool } from './tools.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -18,6 +21,7 @@ const MIME_TYPES = {
   '.js': 'text/javascript; charset=utf-8',
   '.mjs': 'text/javascript; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.ico': 'image/x-icon',
@@ -79,12 +83,12 @@ function sendJson(res, statusCode, payload) {
   res.end(body);
 }
 
-async function readJsonBody(req) {
+async function readJsonBody(req, maxBytes = 512 * 1024) {
   const chunks = [];
   let total = 0;
   for await (const chunk of req) {
     total += chunk.length;
-    if (total > 256 * 1024) {
+    if (total > maxBytes) {
       throw new Error('Request payload too large');
     }
     chunks.push(chunk);
@@ -97,30 +101,51 @@ async function readJsonBody(req) {
 export async function createJarvisApp(options = {}) {
   const envPath = options.envPath || path.join(ROOT_DIR, '.env');
   const shouldPersistEnv = options.persistEnv !== false;
+  const dryRunHost = options.dryRunHost === true;
   if (shouldPersistEnv) {
     await loadDotEnv(envPath);
   }
   const env = { ...process.env, ...(options.env || {}) };
   const statePath = options.statePath || path.join(ROOT_DIR, 'data', 'jarvis-state.json');
+  const httpPort = Number(options.port ?? env.JARVIS_PORT ?? 8787);
+  const httpsPort = Number(options.httpsPort ?? env.JARVIS_HTTPS_PORT ?? 8443);
 
   const store = new JarvisStore(statePath, env);
   await store.load();
 
   const haBridge = new HomeAssistantBridge(env);
   let geminiApiKey = (env.GEMINI_API_KEY || '').trim();
+  let httpsActivePort = null;
+
+  // Track live browser SSE clients by device role (pc / phone / tablet)
+  const sseClients = new Map(); // res -> { device, name, connectedAt }
+
+  const getConnectedDevicesSummary = () => {
+    const counts = { pc: 0, phone: 0, tablet: 0 };
+    const list = [];
+    for (const meta of sseClients.values()) {
+      if (counts[meta.device] !== undefined) counts[meta.device] += 1;
+      list.push(meta);
+    }
+    return { counts, total: list.length, clients: list };
+  };
 
   const getRuntimeInfo = () => ({
     geminiConfigured: Boolean(geminiApiKey),
     geminiModel: store.state.settings.geminiModel,
     homeAssistantConfigured: haBridge.isConfigured(),
     homeAssistantUrl: haBridge.baseUrl || null,
-    version: '1.0.0',
+    lan: getLanUrls(httpPort, httpsActivePort),
+    httpsEnabled: Boolean(httpsActivePort),
+    httpsPort: httpsActivePort,
+    connectedBrowsers: getConnectedDevicesSummary(),
+    hostControlEnabled: !dryRunHost,
+    version: '2.0.0',
   });
 
-  const sseClients = new Set();
   const broadcastSse = (eventType, data) => {
     const payload = `event: ${eventType}\ndata: ${JSON.stringify(data)}\n\n`;
-    for (const res of sseClients) {
+    for (const res of sseClients.keys()) {
       try {
         res.write(payload);
       } catch {
@@ -137,14 +162,13 @@ export async function createJarvisApp(options = {}) {
     }
   });
 
-  // Periodic tick: checks completed timers and authorization expiry
   const tickInterval = setInterval(() => {
     store.tickTimers();
     store.isOwnerAuthorized();
   }, 1000);
   tickInterval.unref();
 
-  const server = http.createServer(async (req, res) => {
+  const requestHandler = async (req, res) => {
     const url = new URL(req.url || '/', 'http://localhost');
     const pathname = url.pathname;
 
@@ -154,7 +178,6 @@ export async function createJarvisApp(options = {}) {
         return res.end();
       }
 
-      // API routes
       if (pathname === '/api/health' && req.method === 'GET') {
         const haStatus = await haBridge.checkConnection();
         return sendJson(res, 200, {
@@ -170,15 +193,38 @@ export async function createJarvisApp(options = {}) {
       }
 
       if (pathname === '/api/events' && req.method === 'GET') {
+        const rawDevice = (url.searchParams.get('device') || 'pc').toLowerCase();
+        const device = ['pc', 'phone', 'tablet'].includes(rawDevice) ? rawDevice : 'pc';
+        const name = (url.searchParams.get('name') || device).slice(0, 48);
+
         res.writeHead(200, {
           'Content-Type': 'text/event-stream',
           'Cache-Control': 'no-cache',
           Connection: 'keep-alive',
         });
-        sseClients.add(res);
-        res.write(`event: state\ndata: ${JSON.stringify(store.getPublicSnapshot(getRuntimeInfo()))}\n\n`);
+        sseClients.set(res, { device, name, connectedAt: new Date().toISOString() });
+        if (store.state.devices[device]) {
+          store.state.devices[device].status = 'online';
+          store.state.devices[device].lastSeen = Date.now();
+        }
+        const snap = store.getPublicSnapshot(getRuntimeInfo());
+        res.write(`event: state\ndata: ${JSON.stringify(snap)}\n\n`);
+        broadcastSse('state', snap);
+
+        // Keep-alive heartbeat every 25s so mobile browsers never drop SSE silently
+        const hb = setInterval(() => {
+          try {
+            res.write(': heartbeat\n\n');
+          } catch {
+            clearInterval(hb);
+          }
+        }, 25000);
+        hb.unref();
+
         req.on('close', () => {
+          clearInterval(hb);
           sseClients.delete(res);
+          broadcastSse('state', store.getPublicSnapshot(getRuntimeInfo()));
         });
         return;
       }
@@ -187,7 +233,7 @@ export async function createJarvisApp(options = {}) {
         const body = await readJsonBody(req);
         const text = String(body.text || '').trim();
         if (!text) return sendJson(res, 400, { ok: false, error: 'Missing text' });
-        const reply = await processJarvisInput(text, { store, haBridge, geminiApiKey });
+        const reply = await processJarvisInput(text, { store, haBridge, geminiApiKey, dryRunHost });
         return sendJson(res, 200, {
           ok: true,
           ...reply,
@@ -195,11 +241,53 @@ export async function createJarvisApp(options = {}) {
         });
       }
 
+      if (pathname === '/api/voice' && req.method === 'POST') {
+        const body = await readJsonBody(req, 5 * 1024 * 1024);
+        const audioBase64 = String(body.audioBase64 || '').trim();
+        const mimeType = String(body.mimeType || 'audio/webm').trim();
+        if (!audioBase64) return sendJson(res, 400, { ok: false, error: 'Missing audioBase64' });
+        if (!geminiApiKey) {
+          return sendJson(res, 400, {
+            ok: false,
+            error: 'Add your Google Gemini API key in Security & Setup to use recorded voice transcription.',
+          });
+        }
+        const transcript = await transcribeAudioWithGemini(
+          audioBase64,
+          mimeType,
+          geminiApiKey,
+          store.state.settings.geminiModel,
+        );
+        if (!transcript) {
+          return sendJson(res, 200, {
+            ok: true,
+            transcript: '',
+            message: null,
+            state: store.getPublicSnapshot(getRuntimeInfo()),
+          });
+        }
+        const reply = await processJarvisInput(transcript, { store, haBridge, geminiApiKey, dryRunHost });
+        return sendJson(res, 200, {
+          ok: true,
+          transcript,
+          ...reply,
+          state: store.getPublicSnapshot(getRuntimeInfo()),
+        });
+      }
+
+      if (pathname === '/api/gemini/test' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const keyToTest = (body.geminiApiKey || geminiApiKey || '').trim();
+        const modelToTest = (body.geminiModel || store.state.settings.geminiModel || 'gemini-2.5-flash').trim();
+        const result = await testGeminiConnection(keyToTest, modelToTest);
+        return sendJson(res, result.ok ? 200 : 400, result);
+      }
+
       if (pathname === '/api/tool' && req.method === 'POST') {
         const body = await readJsonBody(req);
         const toolName = String(body.name || '').trim();
         if (!toolName) return sendJson(res, 400, { ok: false, error: 'Missing tool name' });
-        const result = await executeJarvisTool(toolName, body.args || {}, { store, haBridge });
+        const result = await executeJarvisTool(toolName, body.args || {}, { store, haBridge, dryRunHost });
         return sendJson(res, 200, {
           ok: true,
           result,
@@ -232,6 +320,9 @@ export async function createJarvisApp(options = {}) {
           return sendJson(res, 403, { ok: false, error: 'Current passphrase is incorrect.' });
         }
         store.updatePassphrase(body.newPassphrase || '');
+        if (shouldPersistEnv) {
+          await persistDotEnvUpdates(envPath, { JARVIS_PASSPHRASE: String(body.newPassphrase).trim() });
+        }
         return sendJson(res, 200, {
           ok: true,
           state: store.getPublicSnapshot(getRuntimeInfo()),
@@ -256,7 +347,7 @@ export async function createJarvisApp(options = {}) {
           store.state.settings.morningBriefingEnabled = body.morningBriefingEnabled;
         }
         if (typeof body.focusMode === 'boolean') {
-          await executeJarvisTool('set_focus_mode', { enabled: body.focusMode }, { store, haBridge });
+          await executeJarvisTool('set_focus_mode', { enabled: body.focusMode }, { store, haBridge, dryRunHost });
         }
         if (typeof body.geminiModel === 'string' && body.geminiModel.trim()) {
           store.state.settings.geminiModel = body.geminiModel.trim().slice(0, 64);
@@ -296,7 +387,6 @@ export async function createJarvisApp(options = {}) {
         return sendJson(res, 200, { ok: true, state: store.getPublicSnapshot(getRuntimeInfo()) });
       }
 
-      // Scoped Device Agent API (for PC Companion Agent / Tablet / Phone)
       if ((pathname === '/api/device/heartbeat' || pathname === '/api/device/poll') && req.method === 'POST') {
         const token = req.headers['x-jarvis-device-token'] || '';
         if (!store.verifyDeviceToken(token)) {
@@ -353,16 +443,43 @@ export async function createJarvisApp(options = {}) {
     } catch (err) {
       return sendJson(res, 500, { ok: false, error: err.message });
     }
-  });
+  };
+
+  const server = http.createServer(requestHandler);
+  let httpsServer = null;
+
+  const startHttpsIfEnabled = async (host = '0.0.0.0') => {
+    if (options.enableHttps === false || env.JARVIS_DISABLE_HTTPS === '1') return null;
+    const lan = getLanUrls(httpPort);
+    const tlsDir = path.join(path.dirname(statePath), 'tls');
+    const certInfo = await ensureLocalTlsCert(tlsDir, lan.ips);
+    if (!certInfo.ok) {
+      return null;
+    }
+    httpsServer = https.createServer({ key: certInfo.key, cert: certInfo.cert }, requestHandler);
+    await new Promise((resolve, reject) => {
+      httpsServer.once('error', reject);
+      httpsServer.listen(httpsPort, host, () => {
+        httpsActivePort = httpsServer.address().port;
+        resolve();
+      });
+    }).catch(() => {
+      httpsServer = null;
+      httpsActivePort = null;
+    });
+    return httpsActivePort;
+  };
 
   return {
     server,
+    startHttpsIfEnabled,
+    getHttpsPort: () => httpsActivePort,
     store,
     haBridge,
     close: () =>
       new Promise((resolve) => {
         clearInterval(tickInterval);
-        for (const client of sseClients) {
+        for (const client of sseClients.keys()) {
           try {
             client.end();
           } catch {
@@ -370,18 +487,27 @@ export async function createJarvisApp(options = {}) {
           }
         }
         sseClients.clear();
-        server.close(() => resolve());
+        const closeHttps = httpsServer ? new Promise((r) => httpsServer.close(() => r())) : Promise.resolve();
+        closeHttps.then(() => server.close(() => resolve()));
       }),
   };
 }
 
-// Direct CLI entrypoint
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
   const port = Number(process.env.JARVIS_PORT || 8787);
   const host = process.env.JARVIS_HOST || '0.0.0.0';
-  const app = await createJarvisApp();
-  app.server.listen(port, host, () => {
-    console.log(`[J.A.R.V.I.S.] Core online at http://${host}:${port}`);
+  const app = await createJarvisApp({ port });
+  app.server.listen(port, host, async () => {
+    const tlsPort = await app.startHttpsIfEnabled(host);
+    const lan = getLanUrls(port, tlsPort);
+    console.log(`[J.A.R.V.I.S.] Core v2.0 online`);
+    console.log(`  - This Mac/PC:       http://127.0.0.1:${port}`);
+    for (const u of lan.httpUrls) {
+      console.log(`  - LAN (HTTP):        ${u}`);
+    }
+    for (const u of lan.httpsUrls) {
+      console.log(`  - Phone/Tablet Mic:  ${u}  (accept local cert once for voice mic)`);
+    }
   });
 }

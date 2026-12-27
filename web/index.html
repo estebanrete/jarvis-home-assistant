@@ -2,9 +2,14 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>J.A.R.V.I.S. — Personal Voice & Home Command System</title>
-  <meta name="description" content="J.A.R.V.I.S. AI voice assistant command center for Home Assistant, Echo, Google Gemini, PC, tablet, and phone." />
+  <meta name="description" content="J.A.R.V.I.S. always-on AI voice assistant for Mac, PC, Tablet, Phone, Echo, and Home Assistant." />
+  <meta name="theme-color" content="#0b0e13" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="J.A.R.V.I.S." />
+  <link rel="manifest" href="/manifest.json" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14' fill='%230b0e13' stroke='%23e5a93c' stroke-width='2.5'/%3E%3Ccircle cx='16' cy='16' r='6' fill='%23e5a93c'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="/styles.css" />
 </head>
@@ -27,6 +32,11 @@
       </nav>
 
       <div class="topbar-controls">
+        <select id="deviceRoleSelect" class="status-control" title="Identify this device so J.A.R.V.I.S. routes commands here" aria-label="This device role">
+          <option value="pc">This device: Mac / PC</option>
+          <option value="phone">This device: Phone</option>
+          <option value="tablet">This device: Tablet</option>
+        </select>
         <button class="status-control" id="authStatusBtn" type="button" title="Owner authorization lock for sensitive commands">
           <span class="status-dot locked" id="authDot"></span>
           <span id="authStatusText">Owner Locked</span>
@@ -36,6 +46,11 @@
         </button>
       </div>
     </header>
+
+    <div class="setup-banner hidden" id="geminiBanner">
+      <span>Local Command Mode active — add your free Google Gemini API key so J.A.R.V.I.S. understands any natural voice command.</span>
+      <button class="btn-primary btn-sm" id="bannerGoSetupBtn" type="button">Add Gemini Key</button>
+    </div>
 
     <main class="main-stage">
       <!-- TAB 1: VOICE & CONVERSATION CONSOLE -->
@@ -53,6 +68,7 @@
             <div class="voice-actions">
               <button class="btn-primary" id="listenBtn" type="button">Speak Command</button>
               <button class="btn-secondary" id="wakeWordBtn" type="button">Hands-Free "Hey Jarvis": Off</button>
+              <button class="btn-secondary" id="recordAudioBtn" type="button">Record Audio (Gemini)</button>
             </div>
 
             <div class="telemetry-strip">
@@ -61,8 +77,12 @@
                 <span class="telemetry-value" id="brainModeBadge">Local Engine</span>
               </div>
               <div class="telemetry-row">
+                <span class="telemetry-label">Connected Clients</span>
+                <span class="telemetry-value" id="connectedClientsBadge">1 live</span>
+              </div>
+              <div class="telemetry-row">
                 <span class="telemetry-label">Home Bridge</span>
-                <span class="telemetry-value" id="haModeBadge">Simulation</span>
+                <span class="telemetry-value" id="haModeBadge">Local Simulation</span>
               </div>
               <div class="telemetry-row">
                 <span class="telemetry-label">Focus Mode</span>
@@ -80,9 +100,10 @@
 
             <div class="quick-prompts" aria-label="Quick commands">
               <button class="prompt-chip" data-prompt="Give me my daily briefing" type="button">Daily briefing</button>
-              <button class="prompt-chip" data-prompt="Dim the living room lights to 40 percent" type="button">Living room 40%</button>
-              <button class="prompt-chip" data-prompt="Set a 2 minute timer for coffee" type="button">2 min timer</button>
-              <button class="prompt-chip" data-prompt="Lock my PC" type="button">Lock PC</button>
+              <button class="prompt-chip" data-prompt="Open YouTube" type="button">Open YouTube</button>
+              <button class="prompt-chip" data-prompt="What is the weather?" type="button">Live weather</button>
+              <button class="prompt-chip" data-prompt="Set a 1 minute timer for coffee" type="button">1 min timer</button>
+              <button class="prompt-chip" data-prompt="Volume down" type="button">Volume down</button>
               <button class="prompt-chip" data-prompt="Find my phone" type="button">Find my phone</button>
             </div>
 
@@ -91,7 +112,7 @@
                 type="text"
                 id="chatInput"
                 class="command-input"
-                placeholder="Type an instruction for J.A.R.V.I.S. (e.g., 'Authorize protocol alpha' or 'Turn off office lamp')..."
+                placeholder="Type or speak any command (e.g., 'Open Spotify', 'Weather in Miami', 'Lock my Mac', 'Find my phone')..."
                 autocomplete="off"
                 required
               />
@@ -103,19 +124,25 @@
 
       <!-- TAB 2: DEVICES & SMART HOME -->
       <section class="tab-panel" id="panel-devices" aria-label="Devices and smart home controls">
-        <div class="section-header">
+        <div class="surface-panel connect-panel" id="lanConnectPanel">
+          <div class="panel-head">
+            <h2>Connect Phone, Tablet &amp; Other PCs on Your Wi-Fi</h2>
+            <span class="muted-meta" id="lanHostMeta">Detecting local network...</span>
+          </div>
+          <div class="lan-url-list" id="lanUrlList"></div>
+        </div>
+
+        <div class="section-header spaced">
           <div>
             <h2>Connected Devices</h2>
-            <p class="section-sub">Control your Echo, workstation PC, tablet HUD, and smartphone directly.</p>
+            <p class="section-sub">Commands execute immediately on your host Mac/PC and sync live to open Phone &amp; Tablet tabs.</p>
           </div>
           <div class="header-actions">
             <button class="btn-secondary" id="toggleFocusBtn" type="button">Toggle Focus Mode</button>
           </div>
         </div>
 
-        <div class="device-grid" id="deviceGrid">
-          <!-- Populated dynamically from state -->
-        </div>
+        <div class="device-grid" id="deviceGrid"></div>
 
         <div class="section-header spaced">
           <div>
@@ -124,9 +151,7 @@
           </div>
         </div>
 
-        <div class="entity-grid" id="entityGrid">
-          <!-- Populated dynamically from state -->
-        </div>
+        <div class="entity-grid" id="entityGrid"></div>
       </section>
 
       <!-- TAB 3: BRIEFING, TIMERS & NOTES -->
@@ -149,7 +174,7 @@
           <div class="surface-panel">
             <div class="panel-head">
               <h2>Notes &amp; Reminders</h2>
-              <span class="muted-meta">Forwarded to phone</span>
+              <span class="muted-meta">Synced across devices</span>
             </div>
             <form class="inline-form" id="noteForm">
               <input type="text" id="noteTextInput" placeholder="Add a note or reminder..." class="field-input" required />
@@ -207,6 +232,7 @@
               </label>
               <div class="form-footer">
                 <button class="btn-primary" type="submit">Save Configuration</button>
+                <button class="btn-secondary" id="testGeminiBtn" type="button">Test Gemini Key</button>
                 <span class="save-feedback" id="settingsFeedback"></span>
               </div>
             </form>
@@ -224,7 +250,6 @@
     </main>
   </div>
 
-  <!-- Toast notification area -->
   <div class="toast-region" id="toastRegion" aria-live="polite"></div>
 
   <script type="module" src="/app.js"></script>

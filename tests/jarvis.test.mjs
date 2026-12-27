@@ -16,6 +16,8 @@ async function startTestServer() {
   const app = await createJarvisApp({
     statePath,
     persistEnv: false,
+    dryRunHost: true,
+    enableHttps: false,
     env: {
       JARVIS_OWNER_NAME: 'Sir',
       JARVIS_PASSPHRASE: 'omega seven',
@@ -248,3 +250,87 @@ test('favicon, auth lock, settings update, and note/timer deletion endpoints suc
     await ctx.cleanup();
   }
 });
+
+test('v2 voice commands (websites, apps, volume, media, reminders, phone routing) and PWA manifest work', async () => {
+  const ctx = await startTestServer();
+  try {
+    const manifestRes = await fetch(`${ctx.baseUrl}/manifest.json`);
+    assert.equal(manifestRes.status, 200);
+    const manifest = await manifestRes.json();
+    assert.equal(manifest.short_name, 'J.A.R.V.I.S.');
+
+    const yt = await fetch(`${ctx.baseUrl}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: 'Hey Jarvis open YouTube' }),
+    }).then((r) => r.json());
+    assert.equal(yt.toolsUsed[0].name, 'open_website');
+    assert.equal(yt.toolsUsed[0].result.url, 'https://www.youtube.com');
+
+    const appOpen = await fetch(`${ctx.baseUrl}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: 'Open Safari' }),
+    }).then((r) => r.json());
+    assert.equal(appOpen.toolsUsed[0].name, 'open_app');
+    assert.equal(appOpen.toolsUsed[0].result.app_name, 'Safari');
+
+    const vol = await fetch(`${ctx.baseUrl}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: 'Set volume to 45 percent' }),
+    }).then((r) => r.json());
+    assert.equal(vol.toolsUsed[0].name, 'control_volume');
+    assert.equal(vol.toolsUsed[0].result.level, 45);
+
+    const media = await fetch(`${ctx.baseUrl}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: 'Next song' }),
+    }).then((r) => r.json());
+    assert.equal(media.toolsUsed[0].name, 'control_media');
+
+    const phoneLink = await fetch(`${ctx.baseUrl}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: 'Open Spotify on my phone' }),
+    }).then((r) => r.json());
+    assert.equal(phoneLink.toolsUsed[0].result.device, 'phone');
+
+    const remind = await fetch(`${ctx.baseUrl}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: 'Remind me in 2 minutes to check the oven' }),
+    }).then((r) => r.json());
+    assert.equal(remind.state.timers.length, 1);
+    assert.equal(remind.state.timers[0].durationSeconds, 120);
+
+    const cancel = await fetch(`${ctx.baseUrl}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: 'Cancel all timers' }),
+    }).then((r) => r.json());
+    assert.equal(cancel.state.timers.length, 0);
+  } finally {
+    await ctx.cleanup();
+  }
+});
+
+test('auto-HTTPS local TLS certificate generator starts HTTPS listener cleanly', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'jarvis-tls-'));
+  const app = await createJarvisApp({
+    statePath: path.join(tmpDir, 'state.json'),
+    persistEnv: false,
+    dryRunHost: true,
+    enableHttps: true,
+    httpsPort: 0,
+  });
+  try {
+    const tlsPort = await app.startHttpsIfEnabled('127.0.0.1');
+    assert.ok(typeof tlsPort === 'number' && tlsPort > 0, 'Expected ephemeral HTTPS port');
+  } finally {
+    await app.close();
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+

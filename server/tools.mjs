@@ -1,4 +1,5 @@
 import { sendWakeOnLan } from './home-assistant.mjs';
+import { executeHostAction, fetchLiveWeather, resolveWebsiteUrl } from './host-control.mjs';
 
 /**
  * Gemini function declarations for all J.A.R.V.I.S. tools.
@@ -14,6 +15,64 @@ export const JARVIS_TOOL_DECLARATIONS = [
         passphrase: { type: 'STRING', description: 'The passphrase spoken by the owner.' },
       },
       required: ['passphrase'],
+    },
+  },
+  {
+    name: 'open_website',
+    description:
+      'Opens a website or web search (e.g. youtube, spotify, gmail, google, or a full URL) immediately on the host Mac/PC, or sends it to the phone or tablet.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        target: { type: 'STRING', description: 'Site name (youtube, spotify, netflix, gmail), URL, or search phrase.' },
+        device: { type: 'STRING', description: 'Target device: pc (default), phone, or tablet.' },
+      },
+      required: ['target'],
+    },
+  },
+  {
+    name: 'open_app',
+    description:
+      'Launches an application on the host Mac/PC immediately (e.g., Safari, Google Chrome, Notes, Calculator, Calendar, Music, Spotify, Terminal, Messages, Visual Studio Code).',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        app_name: { type: 'STRING', description: 'Exact application name to launch.' },
+      },
+      required: ['app_name'],
+    },
+  },
+  {
+    name: 'control_volume',
+    description: 'Adjusts system audio volume on the host Mac/PC (set, up, down, mute).',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        action: { type: 'STRING', description: 'One of: set, up, down, mute.' },
+        level: { type: 'NUMBER', description: 'Volume percentage 0-100 when action is set.' },
+      },
+      required: ['action'],
+    },
+  },
+  {
+    name: 'control_media',
+    description: 'Controls music/media playback on the host Mac/PC (play_pause, next_track, prev_track).',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        action: { type: 'STRING', description: 'One of: play_pause, next_track, prev_track.' },
+      },
+      required: ['action'],
+    },
+  },
+  {
+    name: 'get_weather',
+    description: 'Fetches real-time live weather (temperature, feels like, wind, conditions) for any city.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        location: { type: 'STRING', description: 'City name, e.g. Los Angeles, New York, London.' },
+      },
     },
   },
   {
@@ -43,7 +102,7 @@ export const JARVIS_TOOL_DECLARATIONS = [
   {
     name: 'control_pc',
     description:
-      'Controls the owner PC via Wake-on-LAN, Home Assistant HASS.Agent, or the J.A.R.V.I.S. PC Companion Agent. Sleep and shutdown require Owner Authorization.',
+      'Controls the owner Mac/PC directly and via Wake-on-LAN / PC Companion Agent. Supports: wake, lock, sleep, shutdown, mute, play_pause, open_url, notify. Sleep and shutdown require Owner Authorization.',
     parameters: {
       type: 'OBJECT',
       properties: {
@@ -62,7 +121,7 @@ export const JARVIS_TOOL_DECLARATIONS = [
   {
     name: 'control_tablet',
     description:
-      'Controls the owner tablet via Home Assistant Companion App or connected HUD session.',
+      'Controls the owner tablet via live SSE browser link and Home Assistant Companion App (wake_screen, open_dashboard, open_url, notify, speak).',
     parameters: {
       type: 'OBJECT',
       properties: {
@@ -78,7 +137,7 @@ export const JARVIS_TOOL_DECLARATIONS = [
   {
     name: 'phone_action',
     description:
-      'Controls or queries the owner smartphone: notify, send_url, find_phone (loud ring), or status (battery/connection).',
+      'Controls or queries the owner smartphone via live SSE browser link and Home Assistant Companion App: notify, send_url, find_phone (loud alarm), or status.',
     parameters: {
       type: 'OBJECT',
       properties: {
@@ -102,7 +161,7 @@ export const JARVIS_TOOL_DECLARATIONS = [
   },
   {
     name: 'save_note',
-    description: 'Saves a note or reminder to J.A.R.V.I.S. memory and optionally pushes it to the phone.',
+    description: 'Saves a note or reminder to J.A.R.V.I.S. memory and forwards it to the phone.',
     parameters: {
       type: 'OBJECT',
       properties: {
@@ -113,8 +172,13 @@ export const JARVIS_TOOL_DECLARATIONS = [
     },
   },
   {
+    name: 'read_notes',
+    description: 'Returns the owner saved notes and reminders.',
+    parameters: { type: 'OBJECT', properties: {} },
+  },
+  {
     name: 'set_timer',
-    description: 'Starts a countdown timer in J.A.R.V.I.S. and alerts on completion.',
+    description: 'Starts a countdown timer in J.A.R.V.I.S. and announces aloud on all connected devices when finished.',
     parameters: {
       type: 'OBJECT',
       properties: {
@@ -125,13 +189,18 @@ export const JARVIS_TOOL_DECLARATIONS = [
     },
   },
   {
+    name: 'cancel_timers',
+    description: 'Cancels all active countdown timers.',
+    parameters: { type: 'OBJECT', properties: {} },
+  },
+  {
     name: 'daily_briefing',
     description: 'Gathers current time, active lights, thermostat, notes, timers, phone battery, and device status for a spoken briefing.',
     parameters: { type: 'OBJECT', properties: {} },
   },
   {
     name: 'set_focus_mode',
-    description: 'Turns Focus / Do Not Disturb mode on or off across Echo and devices.',
+    description: 'Turns Focus / Do Not Disturb mode on or off across Echo and connected devices.',
     parameters: {
       type: 'OBJECT',
       properties: {
@@ -160,7 +229,6 @@ function safeEvaluateMath(expr) {
   }
   const normalized = cleaned.replace(/\^/g, '**');
   try {
-    // Restricted arithmetic evaluation after strict whitelist regex validation
     const fn = new Function(`"use strict"; return (${normalized});`);
     const result = fn();
     if (typeof result !== 'number' || !Number.isFinite(result)) {
@@ -172,7 +240,7 @@ function safeEvaluateMath(expr) {
   }
 }
 
-export async function executeJarvisTool(name, args = {}, { store, haBridge }) {
+export async function executeJarvisTool(name, args = {}, { store, haBridge, dryRunHost = false }) {
   switch (name) {
     case 'authorize_owner': {
       const ok = store.verifyPassphrase(args.passphrase || '');
@@ -188,6 +256,64 @@ export async function executeJarvisTool(name, args = {}, { store, haBridge }) {
             authorized: false,
             message: 'Passphrase rejected. Sensitive commands remain locked.',
           };
+    }
+
+    case 'open_website': {
+      const url = resolveWebsiteUrl(args.target || '');
+      if (!url) return { ok: false, message: 'No website specified.' };
+      const targetDevice = String(args.device || 'pc').toLowerCase().trim();
+      if (targetDevice === 'phone') {
+        store.queueDeviceCommand('phone', 'send_url', url);
+        if (haBridge.isConfigured()) {
+          await haBridge.callService('script', 'jarvis_phone_action', { command: 'send_url', payload: url });
+        }
+        store.recordAudit('phone', 'open_website', `Sent URL to phone: ${url}`);
+        return { ok: true, device: 'phone', url };
+      }
+      if (targetDevice === 'tablet') {
+        store.queueDeviceCommand('tablet', 'open_url', url);
+        if (haBridge.isConfigured()) {
+          await haBridge.callService('script', 'jarvis_control_tablet', { command: 'open_url', payload: url });
+        }
+        store.recordAudit('tablet', 'open_website', `Sent URL to tablet: ${url}`);
+        return { ok: true, device: 'tablet', url };
+      }
+      const hostRes = await executeHostAction('open_url', url, { dryRun: dryRunHost });
+      store.queueDeviceCommand('pc', 'open_url', url);
+      store.recordAudit('pc', 'open_website', `Opened ${url} on host computer`);
+      return { ok: hostRes.ok, device: 'pc', url, host_execution: hostRes };
+    }
+
+    case 'open_app': {
+      const appName = String(args.app_name || '').trim();
+      if (!appName) return { ok: false, message: 'No application name specified.' };
+      const hostRes = await executeHostAction('open_app', appName, { dryRun: dryRunHost });
+      store.recordAudit('pc', 'open_app', `Launched application "${appName}"`, hostRes.ok ? 'ok' : 'warn');
+      return { ok: hostRes.ok, app_name: appName, host_execution: hostRes };
+    }
+
+    case 'control_volume': {
+      const act = String(args.action || 'mute').toLowerCase().trim();
+      const map = { set: 'volume_set', up: 'volume_up', down: 'volume_down', mute: 'mute' };
+      const hostCmd = map[act] || 'mute';
+      const hostRes = await executeHostAction(hostCmd, args.level ?? '', { dryRun: dryRunHost });
+      store.recordAudit('pc', `volume_${act}`, `Audio volume ${act}${args.level !== undefined ? ` (${args.level}%)` : ''}`);
+      return { ok: hostRes.ok, action: act, level: args.level ?? null, host_execution: hostRes };
+    }
+
+    case 'control_media': {
+      const act = String(args.action || 'play_pause').toLowerCase().trim();
+      const hostRes = await executeHostAction(act, '', { dryRun: dryRunHost });
+      store.queueDeviceCommand('pc', act, '');
+      store.recordAudit('pc', `media_${act}`, `Media control: ${act}`);
+      return { ok: hostRes.ok, action: act, host_execution: hostRes };
+    }
+
+    case 'get_weather': {
+      const loc = String(args.location || '').trim();
+      const wx = await fetchLiveWeather(loc);
+      store.recordAudit('weather', 'get_weather', wx.ok ? `${wx.location}: ${wx.temperature_f}F, ${wx.condition}` : `Weather lookup failed: ${wx.error}`);
+      return wx;
     }
 
     case 'control_smart_home': {
@@ -277,12 +403,15 @@ export async function executeJarvisTool(name, args = {}, { store, haBridge }) {
       }
 
       let wolResult = null;
+      let hostRes = null;
       if (cmd === 'wake') {
         try {
           wolResult = await sendWakeOnLan(store.state.settings.pcMacAddress);
         } catch (err) {
           wolResult = { ok: false, error: err.message };
         }
+      } else {
+        hostRes = await executeHostAction(cmd, payload, { dryRun: dryRunHost });
       }
 
       let haResult = null;
@@ -298,7 +427,7 @@ export async function executeJarvisTool(name, args = {}, { store, haBridge }) {
       if (cmd === 'lock') store.state.devices.pc.status = 'locked';
       if (cmd === 'sleep' || cmd === 'shutdown') store.state.devices.pc.status = 'standby';
 
-      store.recordAudit('pc', `pc_${cmd}`, `Dispatched PC command "${cmd}"${payload ? ` (${payload})` : ''}`);
+      store.recordAudit('pc', `pc_${cmd}`, `Executed PC command "${cmd}"${payload ? ` (${payload})` : ''}`);
       store.scheduleSave();
       store.emit('state', store.getPublicSnapshot());
       return {
@@ -306,6 +435,7 @@ export async function executeJarvisTool(name, args = {}, { store, haBridge }) {
         command: cmd,
         payload,
         queued_command_id: queued?.id || null,
+        host_execution: hostRes,
         wake_on_lan: wolResult,
         home_assistant_live: Boolean(haResult?.ok),
       };
@@ -406,6 +536,14 @@ export async function executeJarvisTool(name, args = {}, { store, haBridge }) {
       return { ok: true, note };
     }
 
+    case 'read_notes': {
+      return {
+        ok: true,
+        count: store.state.notes.length,
+        notes: store.state.notes.slice(0, 6).map((n) => n.text),
+      };
+    }
+
     case 'set_timer': {
       const seconds = Number(args.duration_seconds || 0);
       if (!Number.isFinite(seconds) || seconds <= 0) {
@@ -415,6 +553,15 @@ export async function executeJarvisTool(name, args = {}, { store, haBridge }) {
       store.recordAudit('timers', 'set_timer', `Started timer "${timer.label}" for ${timer.durationSeconds}s`);
       store.emit('state', store.getPublicSnapshot());
       return { ok: true, timer };
+    }
+
+    case 'cancel_timers': {
+      const count = store.state.timers.length;
+      store.state.timers = [];
+      store.recordAudit('timers', 'cancel_timers', `Cleared ${count} timer(s).`);
+      store.scheduleSave();
+      store.emit('state', store.getPublicSnapshot());
+      return { ok: true, cleared: count };
     }
 
     case 'daily_briefing': {
