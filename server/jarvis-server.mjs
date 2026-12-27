@@ -45,6 +45,31 @@ async function loadDotEnv(envPath) {
   }
 }
 
+async function persistDotEnvUpdates(envPath, updates) {
+  const entries = Object.entries(updates).filter(([, v]) => typeof v === 'string');
+  if (entries.length === 0) return;
+  let lines = [];
+  try {
+    lines = (await fs.readFile(envPath, 'utf8')).split(/\r?\n/);
+  } catch {
+    lines = ['# J.A.R.V.I.S. Local Configuration'];
+  }
+  const map = new Map(entries);
+  const seen = new Set();
+  const nextLines = lines.map((line) => {
+    const m = line.match(/^\s*([A-Z0-9_]+)\s*=/);
+    if (m && map.has(m[1])) {
+      seen.add(m[1]);
+      return `${m[1]}=${map.get(m[1])}`;
+    }
+    return line;
+  });
+  for (const [k, v] of map.entries()) {
+    if (!seen.has(k)) nextLines.push(`${k}=${v}`);
+  }
+  await fs.writeFile(envPath, `${nextLines.join('\n').replace(/\n+$/, '')}\n`, 'utf8');
+}
+
 function sendJson(res, statusCode, payload) {
   const body = JSON.stringify(payload);
   res.writeHead(statusCode, {
@@ -70,7 +95,11 @@ async function readJsonBody(req) {
 }
 
 export async function createJarvisApp(options = {}) {
-  await loadDotEnv(path.join(ROOT_DIR, '.env'));
+  const envPath = options.envPath || path.join(ROOT_DIR, '.env');
+  const shouldPersistEnv = options.persistEnv !== false;
+  if (shouldPersistEnv) {
+    await loadDotEnv(envPath);
+  }
   const env = { ...process.env, ...(options.env || {}) };
   const statePath = options.statePath || path.join(ROOT_DIR, 'data', 'jarvis-state.json');
 
@@ -211,11 +240,14 @@ export async function createJarvisApp(options = {}) {
 
       if (pathname === '/api/settings' && req.method === 'POST') {
         const body = await readJsonBody(req);
+        const envUpdates = {};
         if (typeof body.ownerName === 'string' && body.ownerName.trim()) {
           store.state.owner.name = body.ownerName.trim().slice(0, 32);
+          envUpdates.JARVIS_OWNER_NAME = store.state.owner.name;
         }
         if (typeof body.pcMacAddress === 'string' && body.pcMacAddress.trim()) {
           store.state.settings.pcMacAddress = body.pcMacAddress.trim().slice(0, 32);
+          envUpdates.JARVIS_PC_MAC = store.state.settings.pcMacAddress;
         }
         if (typeof body.briefingTime === 'string' && /^\d{2}:\d{2}$/.test(body.briefingTime)) {
           store.state.settings.briefingTime = body.briefingTime;
@@ -228,15 +260,22 @@ export async function createJarvisApp(options = {}) {
         }
         if (typeof body.geminiModel === 'string' && body.geminiModel.trim()) {
           store.state.settings.geminiModel = body.geminiModel.trim().slice(0, 64);
+          envUpdates.GEMINI_MODEL = store.state.settings.geminiModel;
         }
         if (typeof body.geminiApiKey === 'string') {
           geminiApiKey = body.geminiApiKey.trim();
+          envUpdates.GEMINI_API_KEY = geminiApiKey;
         }
         if (typeof body.homeAssistantUrl === 'string' || typeof body.homeAssistantToken === 'string') {
           haBridge.configure(
             body.homeAssistantUrl ?? haBridge.baseUrl,
             body.homeAssistantToken ?? haBridge.token,
           );
+          if (typeof body.homeAssistantUrl === 'string') envUpdates.HA_URL = haBridge.baseUrl;
+          if (typeof body.homeAssistantToken === 'string') envUpdates.HA_TOKEN = haBridge.token;
+        }
+        if (shouldPersistEnv) {
+          await persistDotEnvUpdates(envPath, envUpdates);
         }
         store.recordAudit('settings', 'update_settings', 'Updated J.A.R.V.I.S. configuration.');
         store.scheduleSave();

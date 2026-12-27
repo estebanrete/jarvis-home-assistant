@@ -15,6 +15,7 @@ async function startTestServer() {
   const statePath = path.join(tmpDir, 'state.json');
   const app = await createJarvisApp({
     statePath,
+    persistEnv: false,
     env: {
       JARVIS_OWNER_NAME: 'Sir',
       JARVIS_PASSPHRASE: 'omega seven',

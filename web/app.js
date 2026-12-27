@@ -508,7 +508,18 @@ function setupSpeechRecognition() {
   recognition.continuous = false;
 
   recognition.onstart = () => setVisualMode('listening');
-  recognition.onerror = () => {
+  recognition.onerror = (event) => {
+    const code = event?.error || 'unknown';
+    if (code === 'not-allowed' || code === 'service-not-allowed') {
+      showToast('Microphone blocked — allow mic access in Chrome or type your command below.');
+      wakeWordEnabled = false;
+      ui.wakeWordBtn.textContent = 'Hands-Free "Hey Jarvis": Off';
+      setVisualMode('standby');
+      return;
+    }
+    if (code !== 'no-speech' && code !== 'aborted') {
+      showToast(`Voice input notice (${code}) — Chrome on 127.0.0.1 works best for mic.`);
+    }
     if (wakeWordEnabled) {
       setTimeout(() => {
         try {
