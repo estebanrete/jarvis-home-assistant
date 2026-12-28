@@ -125,6 +125,66 @@ export class HomeAssistantBridge {
 
     return { ok: true, count: Object.keys(mapped).length, entities: mapped };
   }
+
+  /**
+   * Auto-discovers real Home Assistant Companion App notification services
+   * (e.g. mobile_app_estebans_iphone, mobile_app_pixel_9) via /api/services.
+   */
+  async findMobileNotifyServices(kind = 'any') {
+    if (!this.isConfigured()) return [];
+    const res = await this.request('/api/services', 'GET');
+    if (!res.ok || !Array.isArray(res.data)) return [];
+    const notifyDomain = res.data.find((d) => d.domain === 'notify');
+    const services = Object.keys(notifyDomain?.services || {}).filter((s) => s.startsWith('mobile_app_'));
+    if (kind === 'tablet') {
+      const tablets = services.filter((s) => /ipad|tablet|tab/i.test(s));
+      return tablets.length > 0 ? tablets : services;
+    }
+    if (kind === 'phone') {
+      const phones = services.filter((s) => !/ipad|tablet|tab/i.test(s));
+      return phones.length > 0 ? phones : services;
+    }
+    return services;
+  }
+
+  async sendMobileNotification(kind, cmd, payload = '') {
+    const services = await this.findMobileNotifyServices(kind);
+    if (services.length === 0) {
+      return { ok: false, notified: [], error: 'No Home Assistant Companion App mobile devices found.' };
+    }
+
+    let body = { title: 'J.A.R.V.I.S.', message: payload || 'Ping from J.A.R.V.I.S.' };
+    if (cmd === 'find_phone') {
+      body = {
+        title: 'J.A.R.V.I.S. Locate Phone',
+        message: 'Your phone is right here, Sir.',
+        data: {
+          ttl: 0,
+          priority: 'high',
+          channel: 'alarm_stream',
+          push: { sound: { name: 'default', critical: 1, volume: 1.0 } },
+        },
+      };
+    } else if (cmd === 'send_url' || cmd === 'open_url') {
+      body = {
+        title: 'J.A.R.V.I.S. Link',
+        message: `Tap to open: ${payload}`,
+        data: { url: payload, clickAction: payload },
+      };
+    } else if (cmd === 'speak') {
+      body = {
+        message: 'TTS',
+        data: { tts_text: payload || 'J.A.R.V.I.S. check-in.', media_stream: 'alarm_stream_max' },
+      };
+    }
+
+    const notified = [];
+    for (const svc of services) {
+      const r = await this.callService('notify', svc, body);
+      if (r.ok) notified.push(svc);
+    }
+    return { ok: notified.length > 0, notified };
+  }
 }
 
 export function sendWakeOnLan(macAddress, broadcastAddress = '255.255.255.255', port = 9) {

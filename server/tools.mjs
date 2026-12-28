@@ -464,10 +464,7 @@ export async function executeJarvisTool(name, args = {}, { store, haBridge, dryR
       const payload = String(args.payload || '').trim();
       let haResult = null;
       if (haBridge.isConfigured()) {
-        haResult = await haBridge.callService('script', 'jarvis_control_tablet', {
-          command: cmd,
-          payload,
-        });
+        haResult = await haBridge.sendMobileNotification('tablet', cmd, payload);
       }
       const queued = store.queueDeviceCommand('tablet', cmd, payload);
       if (cmd === 'wake_screen') store.state.devices.tablet.screenOn = true;
@@ -480,6 +477,7 @@ export async function executeJarvisTool(name, args = {}, { store, haBridge, dryR
         payload,
         queued_command_id: queued?.id || null,
         home_assistant_live: Boolean(haResult?.ok),
+        notified_devices: haResult?.notified || [],
       };
     }
 
@@ -487,11 +485,8 @@ export async function executeJarvisTool(name, args = {}, { store, haBridge, dryR
       const cmd = String(args.command || '').toLowerCase().trim();
       const payload = String(args.payload || '').trim();
       let haResult = null;
-      if (haBridge.isConfigured()) {
-        haResult = await haBridge.callService('script', 'jarvis_phone_action', {
-          command: cmd,
-          payload,
-        });
+      if (haBridge.isConfigured() && cmd !== 'status') {
+        haResult = await haBridge.sendMobileNotification('phone', cmd, payload);
       }
       if (cmd !== 'status') {
         store.queueDeviceCommand('phone', cmd, payload);
@@ -505,6 +500,7 @@ export async function executeJarvisTool(name, args = {}, { store, haBridge, dryR
         battery_percent: store.state.devices.phone.batteryPercent,
         status: store.state.devices.phone.status,
         home_assistant_live: Boolean(haResult?.ok),
+        notified_devices: haResult?.notified || [],
       };
     }
 

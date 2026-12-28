@@ -371,6 +371,14 @@ test('live Home Assistant bridge auto-syncs real lights, TVs, scenes, and dispat
         ]),
       );
     }
+    if (req.url === '/api/services' && req.method === 'GET') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(
+        JSON.stringify([
+          { domain: 'notify', services: { mobile_app_owners_iphone: {}, mobile_app_owners_ipad: {} } },
+        ]),
+      );
+    }
     if (req.url.startsWith('/api/services/') && req.method === 'POST') {
       const chunks = [];
       for await (const c of req) chunks.push(c);
@@ -399,7 +407,7 @@ test('live Home Assistant bridge auto-syncs real lights, TVs, scenes, and dispat
     assert.ok(saveRes.state.smartHome['media_player.living_room_tv']);
     assert.equal(saveRes.state.smartHome['light.kitchen'].brightness, 50);
 
-    // Trigger real TV volume & scene activation
+    // Trigger real TV volume, scene activation, and Find My Phone critical alert
     await fetch(`${ctx.baseUrl}/api/tool`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -410,11 +418,19 @@ test('live Home Assistant bridge auto-syncs real lights, TVs, scenes, and dispat
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name: 'control_smart_home', args: { entity_id: 'scene.movie_night', action: 'turn_on' } }),
     });
+    const findRes = await fetch(`${ctx.baseUrl}/api/tool`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'phone_action', args: { command: 'find_phone' } }),
+    }).then((r) => r.json());
 
-    assert.equal(calledServices.length, 2);
+    assert.deepEqual(findRes.result.notified_devices, ['mobile_app_owners_iphone']);
+    assert.equal(calledServices.length, 3);
     assert.equal(calledServices[0].url, '/api/services/media_player/volume_set');
     assert.equal(calledServices[0].body.volume_level, 0.25);
     assert.equal(calledServices[1].url, '/api/services/scene/turn_on');
+    assert.equal(calledServices[2].url, '/api/services/notify/mobile_app_owners_iphone');
+    assert.equal(calledServices[2].body.data.push.sound.critical, 1);
   } finally {
     await ctx.cleanup();
     await new Promise((r) => mockHa.close(r));
