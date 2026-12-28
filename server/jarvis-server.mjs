@@ -117,6 +117,26 @@ export async function createJarvisApp(options = {}) {
   const haBridge = new HomeAssistantBridge(env);
   let geminiApiKey = (env.GEMINI_API_KEY || '').trim();
   let httpsActivePort = null;
+  let liveHaSyncedCount = 0;
+
+  if (!store.state.settings.ttsVoice) {
+    store.state.settings.ttsVoice = env.JARVIS_TTS_VOICE || 'Charon';
+  }
+
+  const syncRealHomeAssistantDevices = async () => {
+    if (!haBridge.isConfigured()) {
+      return { ok: false, error: 'Home Assistant not configured yet.' };
+    }
+    const sync = await haBridge.syncEntities();
+    if (sync.ok) {
+      store.state.smartHome = sync.entities;
+      liveHaSyncedCount = sync.count;
+      store.recordAudit('home_assistant', 'ha_sync', `Synced ${sync.count} real device(s) from Home Assistant.`);
+      store.scheduleSave();
+      store.emit('state', store.getPublicSnapshot(getRuntimeInfo()));
+    }
+    return sync;
+  };
 
   // Track live browser SSE clients by device role (pc / phone / tablet)
   const sseClients = new Map(); // res -> { device, name, connectedAt }
@@ -134,15 +154,21 @@ export async function createJarvisApp(options = {}) {
   const getRuntimeInfo = () => ({
     geminiConfigured: Boolean(geminiApiKey),
     geminiModel: store.state.settings.geminiModel,
+    ttsVoice: store.state.settings.ttsVoice || 'Charon',
     homeAssistantConfigured: haBridge.isConfigured(),
     homeAssistantUrl: haBridge.baseUrl || null,
+    liveHomeAssistantDevices: liveHaSyncedCount,
     lan: getLanUrls(httpPort, httpsActivePort),
     httpsEnabled: Boolean(httpsActivePort),
     httpsPort: httpsActivePort,
     connectedBrowsers: getConnectedDevicesSummary(),
     hostControlEnabled: !dryRunHost,
-    version: '2.0.0',
+    version: '2.1.0',
   });
+
+  if (haBridge.isConfigured()) {
+    syncRealHomeAssistantDevices().catch(() => {});
+  }
 
   const broadcastSse = (eventType, data) => {
     const payload = `event: ${eventType}\ndata: ${JSON.stringify(data)}\n\n`;
@@ -285,7 +311,7 @@ export async function createJarvisApp(options = {}) {
         }
         const tts = await synthesizeGeminiSpeech(text, {
           geminiApiKey,
-          voiceName: body.voiceName || env.JARVIS_TTS_VOICE || 'Charon',
+          voiceName: body.voiceName || store.state.settings.ttsVoice || env.JARVIS_TTS_VOICE || 'Charon',
         });
         if (!tts.ok) {
           return sendJson(res, 502, { ok: false, error: tts.error });
@@ -296,6 +322,14 @@ export async function createJarvisApp(options = {}) {
           'Cache-Control': 'no-store',
         });
         return res.end(tts.audioBuffer);
+      }
+
+      if (pathname === '/api/ha/sync' && req.method === 'POST') {
+        const sync = await syncRealHomeAssistantDevices();
+        return sendJson(res, sync.ok ? 200 : 400, {
+          ...sync,
+          state: store.getPublicSnapshot(getRuntimeInfo()),
+        });
       }
 
       if (pathname === '/api/gemini/test' && req.method === 'POST') {
@@ -376,10 +410,15 @@ export async function createJarvisApp(options = {}) {
           store.state.settings.geminiModel = body.geminiModel.trim().slice(0, 64);
           envUpdates.GEMINI_MODEL = store.state.settings.geminiModel;
         }
+        if (typeof body.ttsVoice === 'string' && body.ttsVoice.trim()) {
+          store.state.settings.ttsVoice = body.ttsVoice.trim().slice(0, 32);
+          envUpdates.JARVIS_TTS_VOICE = store.state.settings.ttsVoice;
+        }
         if (typeof body.geminiApiKey === 'string') {
           geminiApiKey = body.geminiApiKey.trim();
           envUpdates.GEMINI_API_KEY = geminiApiKey;
         }
+        let haChanged = false;
         if (typeof body.homeAssistantUrl === 'string' || typeof body.homeAssistantToken === 'string') {
           haBridge.configure(
             body.homeAssistantUrl ?? haBridge.baseUrl,
@@ -387,15 +426,20 @@ export async function createJarvisApp(options = {}) {
           );
           if (typeof body.homeAssistantUrl === 'string') envUpdates.HA_URL = haBridge.baseUrl;
           if (typeof body.homeAssistantToken === 'string') envUpdates.HA_TOKEN = haBridge.token;
+          haChanged = true;
         }
         if (shouldPersistEnv) {
           await persistDotEnvUpdates(envPath, envUpdates);
+        }
+        let haSync = null;
+        if (haChanged && haBridge.isConfigured()) {
+          haSync = await syncRealHomeAssistantDevices();
         }
         store.recordAudit('settings', 'update_settings', 'Updated J.A.R.V.I.S. configuration.');
         store.scheduleSave();
         const snapshot = store.getPublicSnapshot(getRuntimeInfo());
         store.emit('state', snapshot);
-        return sendJson(res, 200, { ok: true, state: snapshot });
+        return sendJson(res, 200, { ok: true, haSync, state: snapshot });
       }
 
       if (pathname.startsWith('/api/notes/') && req.method === 'DELETE') {

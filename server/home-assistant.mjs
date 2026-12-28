@@ -1,5 +1,17 @@
 import dgram from 'node:dgram';
 
+const SUPPORTED_DOMAINS = new Set([
+  'light',
+  'switch',
+  'media_player',
+  'climate',
+  'lock',
+  'camera',
+  'scene',
+  'fan',
+  'cover',
+]);
+
 export class HomeAssistantBridge {
   constructor(env = process.env) {
     this.baseUrl = (env.HA_URL || '').replace(/\/+$/, '');
@@ -20,7 +32,7 @@ export class HomeAssistantBridge {
       return { ok: false, simulated: true, error: 'Home Assistant not configured' };
     }
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 6000);
+    const timeout = setTimeout(() => controller.abort(), 7000);
     try {
       const res = await fetch(`${this.baseUrl}${endpoint}`, {
         method,
@@ -67,6 +79,51 @@ export class HomeAssistantBridge {
 
   async getStates() {
     return this.request('/api/states', 'GET');
+  }
+
+  /**
+   * Fetches all real controllable entities from Home Assistant (lights, plugs/switches,
+   * TVs/speakers, thermostats, door locks, cameras, scenes, fans, blinds) and maps
+   * them into J.A.R.V.I.S.'s normalized smartHome dictionary.
+   */
+  async syncEntities() {
+    if (!this.isConfigured()) {
+      return { ok: false, error: 'Home Assistant URL and token are not configured yet.' };
+    }
+    const res = await this.getStates();
+    if (!res.ok || !Array.isArray(res.data)) {
+      return { ok: false, error: typeof res.error === 'string' ? res.error : JSON.stringify(res.error) };
+    }
+
+    const mapped = {};
+    for (const item of res.data) {
+      const entityId = String(item.entity_id || '');
+      const domain = entityId.split('.')[0];
+      if (!SUPPORTED_DOMAINS.has(domain)) continue;
+      if (item.state === 'unavailable') continue;
+
+      const attrs = item.attributes || {};
+      const entry = {
+        name: attrs.friendly_name || entityId,
+        domain,
+        state: item.state,
+        live: true,
+      };
+      if (domain === 'light') {
+        entry.brightness = typeof attrs.brightness === 'number' ? Math.round((attrs.brightness / 255) * 100) : item.state === 'on' ? 100 : 0;
+      }
+      if (domain === 'climate') {
+        entry.temperature = attrs.temperature ?? attrs.current_temperature ?? 21;
+        entry.currentTemperature = attrs.current_temperature ?? null;
+      }
+      if (domain === 'media_player') {
+        entry.mediaTitle = attrs.media_title || attrs.app_name || '';
+        entry.volumePercent = typeof attrs.volume_level === 'number' ? Math.round(attrs.volume_level * 100) : null;
+      }
+      mapped[entityId] = entry;
+    }
+
+    return { ok: true, count: Object.keys(mapped).length, entities: mapped };
   }
 }
 

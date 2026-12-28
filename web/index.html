@@ -146,8 +146,11 @@
 
         <div class="section-header spaced">
           <div>
-            <h2>Smart Home Entities</h2>
-            <p class="section-sub">Synced with Home Assistant when connected, or local state when offline.</p>
+            <h2>Smart Home Devices</h2>
+            <p class="section-sub" id="smartHomeSub">Connect Home Assistant in Security &amp; Setup to pull your real lights, plugs, TVs, thermostat, locks, and cameras.</p>
+          </div>
+          <div class="header-actions">
+            <button class="btn-secondary" id="syncHaBtn" type="button">Sync Real Home Devices</button>
           </div>
         </div>
 
@@ -194,7 +197,7 @@
               <span class="muted-meta" id="securityAuthState">Locked</span>
             </div>
             <p class="panel-desc">
-              PC sleep/shutdown, outgoing Echo phone calls, and door unlocks are blocked in code until unlocked with your secret passphrase (auto-locks after 5 minutes).
+              PC sleep/shutdown and door unlocks are blocked in code until unlocked with your secret passphrase (auto-locks after 5 minutes).
             </p>
             <form class="inline-form" id="unlockForm">
               <input type="password" id="passphraseInput" class="field-input" placeholder="Enter passphrase (default: protocol alpha)" required />
@@ -204,26 +207,35 @@
 
             <hr class="divider" />
 
-            <h3 class="subhead">Live Integrations &amp; Preferences</h3>
+            <h3 class="subhead">Live Integrations, Studio Voice &amp; Home Assistant</h3>
             <form class="settings-form" id="settingsForm">
               <label class="field-group">
                 <span>Owner Address Name</span>
                 <input type="text" id="settingOwnerName" class="field-input" placeholder="Sir" />
               </label>
               <label class="field-group">
-                <span>Google Gemini API Key (enables full AI understanding)</span>
+                <span>Google Gemini API Key (enables full AI + studio British voice)</span>
                 <input type="password" id="settingGeminiKey" class="field-input" placeholder="AIza... (saved automatically to your local .env file)" />
+              </label>
+              <label class="field-group">
+                <span>Studio J.A.R.V.I.S. Voice (Gemini TTS)</span>
+                <select id="settingTtsVoice" class="field-input">
+                  <option value="Charon">Charon — Deep, Calm British Butler (Recommended)</option>
+                  <option value="Orus">Orus — Crisp, Composed Executive</option>
+                  <option value="Fenrir">Fenrir — Authoritative &amp; Clear</option>
+                  <option value="Enceladus">Enceladus — Warm &amp; Smooth</option>
+                </select>
               </label>
               <label class="field-group">
                 <span>Gemini Model</span>
                 <input type="text" id="settingGeminiModel" class="field-input" placeholder="gemini-2.5-flash" />
               </label>
               <label class="field-group">
-                <span>Home Assistant URL (optional)</span>
-                <input type="url" id="settingHaUrl" class="field-input" placeholder="http://homeassistant.local:8123" />
+                <span>Home Assistant URL (connects your real lights, TVs, plugs, locks)</span>
+                <input type="url" id="settingHaUrl" class="field-input" placeholder="http://127.0.0.1:8123" />
               </label>
               <label class="field-group">
-                <span>Home Assistant Long-Lived Token</span>
+                <span>Home Assistant Long-Lived Access Token</span>
                 <input type="password" id="settingHaToken" class="field-input" placeholder="eyJ..." />
               </label>
               <label class="field-group">
@@ -231,8 +243,9 @@
                 <input type="text" id="settingPcMac" class="field-input" placeholder="AA:BB:CC:DD:EE:FF" />
               </label>
               <div class="form-footer">
-                <button class="btn-primary" type="submit">Save Configuration</button>
-                <button class="btn-secondary" id="testGeminiBtn" type="button">Test Gemini Key</button>
+                <button class="btn-primary" type="submit">Save &amp; Sync</button>
+                <button class="btn-secondary" id="testGeminiBtn" type="button">Test Gemini</button>
+                <button class="btn-secondary" id="testVoiceBtn" type="button">Test Voice</button>
                 <span class="save-feedback" id="settingsFeedback"></span>
               </div>
             </form>

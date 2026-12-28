@@ -27,6 +27,8 @@ const ui = {
   lanHostMeta: document.getElementById('lanHostMeta'),
   lanUrlList: document.getElementById('lanUrlList'),
   deviceGrid: document.getElementById('deviceGrid'),
+  smartHomeSub: document.getElementById('smartHomeSub'),
+  syncHaBtn: document.getElementById('syncHaBtn'),
   entityGrid: document.getElementById('entityGrid'),
   toggleFocusBtn: document.getElementById('toggleFocusBtn'),
   runBriefingBtn: document.getElementById('runBriefingBtn'),
@@ -44,11 +46,13 @@ const ui = {
   settingsForm: document.getElementById('settingsForm'),
   settingOwnerName: document.getElementById('settingOwnerName'),
   settingGeminiKey: document.getElementById('settingGeminiKey'),
+  settingTtsVoice: document.getElementById('settingTtsVoice'),
   settingGeminiModel: document.getElementById('settingGeminiModel'),
   settingHaUrl: document.getElementById('settingHaUrl'),
   settingHaToken: document.getElementById('settingHaToken'),
   settingPcMac: document.getElementById('settingPcMac'),
   testGeminiBtn: document.getElementById('testGeminiBtn'),
+  testVoiceBtn: document.getElementById('testVoiceBtn'),
   settingsFeedback: document.getElementById('settingsFeedback'),
   auditList: document.getElementById('auditList'),
   toastRegion: document.getElementById('toastRegion'),
@@ -388,7 +392,6 @@ function renderConversation(messages) {
 function renderDevices(devices, connectedBrowsers) {
   const d = devices || {};
   const pc = d.pc || {};
-  const echo = d.echo || {};
   const tablet = d.tablet || {};
   const phone = d.phone || {};
   const counts = connectedBrowsers?.counts || { pc: 0, phone: 0, tablet: 0 };
@@ -396,22 +399,10 @@ function renderDevices(devices, connectedBrowsers) {
   ui.deviceGrid.innerHTML = `
     <div class="device-card">
       <div class="device-head">
-        <h3 class="device-name">${escapeHtml(echo.name || 'Echo J.A.R.V.I.S.')}</h3>
-        <span class="state-badge active-state">${escapeHtml(echo.status || 'ready')}</span>
-      </div>
-      <p class="device-meta">Bluetooth Speaker OR echo-dot-assist (HFP)</p>
-      <div class="dial-row">
-        <input type="tel" id="echoDialNumber" class="field-input" placeholder="+15550100" />
-        <button class="btn-secondary btn-sm" id="echoCallBtn" type="button">Call via Echo</button>
-      </div>
-    </div>
-
-    <div class="device-card">
-      <div class="device-head">
-        <h3 class="device-name">${escapeHtml(pc.name || 'Primary Workstation')}</h3>
+        <h3 class="device-name">${escapeHtml(pc.name || 'MacBook Pro / Workstation')}</h3>
         <span class="state-badge active-state">${counts.pc > 0 ? `live (${counts.pc})` : escapeHtml(pc.status || 'ready')}</span>
       </div>
-      <p class="device-meta">Direct Host Execution + PC Agent${pc.cpuPercent != null ? ` · CPU ${pc.cpuPercent}%` : ''}</p>
+      <p class="device-meta">Direct Host Execution (Apps, Volume, Music, Lock)${pc.cpuPercent != null ? ` · CPU ${pc.cpuPercent}%` : ''}</p>
       <div class="action-row">
         <button class="btn-secondary btn-sm" data-pc-cmd="wake" type="button">Wake (WoL)</button>
         <button class="btn-secondary btn-sm" data-pc-cmd="lock" type="button">Lock</button>
@@ -427,7 +418,7 @@ function renderDevices(devices, connectedBrowsers) {
         <h3 class="device-name">${escapeHtml(tablet.name || 'Desk HUD Tablet')}</h3>
         <span class="state-badge ${counts.tablet > 0 ? 'active-state' : ''}">${counts.tablet > 0 ? `connected (${counts.tablet})` : 'open URL on tablet'}</span>
       </div>
-      <p class="device-meta">Live Browser HUD + Companion App</p>
+      <p class="device-meta">Live Browser HUD + Home Assistant Companion App</p>
       <div class="action-row">
         <button class="btn-secondary btn-sm" data-tablet-cmd="wake_screen" type="button">Wake Screen</button>
         <button class="btn-secondary btn-sm" data-tablet-cmd="speak" type="button">Speak Test</button>
@@ -440,7 +431,7 @@ function renderDevices(devices, connectedBrowsers) {
         <h3 class="device-name">${escapeHtml(phone.name || 'Owner Phone')}</h3>
         <span class="state-badge ${counts.phone > 0 ? 'active-state' : ''}">${counts.phone > 0 ? `connected (${counts.phone})` : 'open URL on phone'}</span>
       </div>
-      <p class="device-meta">Live Browser HUD + Companion App</p>
+      <p class="device-meta">Live Browser HUD + Home Assistant Companion App</p>
       <div class="action-row">
         <button class="btn-primary btn-sm" data-phone-cmd="find_phone" type="button">Find My Phone</button>
         <button class="btn-secondary btn-sm" data-phone-cmd="notify" type="button">Send Ping</button>
@@ -470,17 +461,6 @@ function renderDevices(devices, connectedBrowsers) {
       runDirectTool('phone_action', { command: cmd, payload }, `Phone action dispatched: ${cmd}`);
     });
   });
-
-  const echoCallBtn = document.getElementById('echoCallBtn');
-  const echoDialNumber = document.getElementById('echoDialNumber');
-  echoCallBtn?.addEventListener('click', () => {
-    const num = echoDialNumber.value.trim();
-    if (!num) {
-      showToast('Enter a phone number to dial via Echo.');
-      return;
-    }
-    runDirectTool('echo_phone_call', { phone_number: num }, `Echo dialing ${num}`);
-  });
 }
 
 function renderSmartHome(entities) {
@@ -488,7 +468,7 @@ function renderSmartHome(entities) {
   for (const [id, ent] of Object.entries(entities || {})) {
     const card = document.createElement('div');
     card.className = 'entity-card';
-    const isActive = ent.state === 'on' || ent.state === 'unlocked' || ent.state === 'heat';
+    const isActive = ['on', 'playing', 'unlocked', 'heat', 'cool', 'open'].includes(ent.state);
     let controlsHtml = '';
 
     if (ent.domain === 'light') {
@@ -504,12 +484,27 @@ function renderSmartHome(entities) {
           <span class="muted-meta">${ent.brightness ?? 0}%</span>
         </div>
       `;
+    } else if (ent.domain === 'media_player') {
+      controlsHtml = `
+        <div class="action-row">
+          <button class="btn-secondary btn-sm" data-ent="${id}" data-act="${ent.state === 'off' ? 'turn_on' : 'turn_off'}" type="button">
+            ${ent.state === 'off' ? 'Power On' : 'Power Off'}
+          </button>
+          <button class="btn-secondary btn-sm" data-ent="${id}" data-act="play_pause" type="button">Play / Pause</button>
+        </div>
+        ${ent.volumePercent != null ? `
+        <div class="slider-row">
+          <span class="muted-meta">Volume</span>
+          <input type="range" min="0" max="100" value="${ent.volumePercent}" data-vol="${id}" />
+          <span class="muted-meta">${ent.volumePercent}%</span>
+        </div>` : ''}
+      `;
     } else if (ent.domain === 'climate') {
       controlsHtml = `
         <div class="action-row">
-          <button class="btn-secondary btn-sm" data-ent="${id}" data-act="set_temperature" data-val="${(ent.temperature ?? 21) - 1}" type="button">-1°C</button>
-          <span class="state-badge active-state">${ent.temperature ?? 21}°C</span>
-          <button class="btn-secondary btn-sm" data-ent="${id}" data-act="set_temperature" data-val="${(ent.temperature ?? 21) + 1}" type="button">+1°C</button>
+          <button class="btn-secondary btn-sm" data-ent="${id}" data-act="set_temperature" data-val="${(ent.temperature ?? 21) - 1}" type="button">-1°</button>
+          <span class="state-badge active-state">${ent.temperature ?? 21}°</span>
+          <button class="btn-secondary btn-sm" data-ent="${id}" data-act="set_temperature" data-val="${(ent.temperature ?? 21) + 1}" type="button">+1°</button>
         </div>
       `;
     } else if (ent.domain === 'lock') {
@@ -519,6 +514,21 @@ function renderSmartHome(entities) {
           <button class="btn-danger btn-sm" data-ent="${id}" data-act="unlock" type="button">Unlock (Auth)</button>
         </div>
       `;
+    } else if (ent.domain === 'scene') {
+      controlsHtml = `
+        <div class="action-row">
+          <button class="btn-primary btn-sm" data-ent="${id}" data-act="turn_on" type="button">Activate Scene</button>
+        </div>
+      `;
+    } else if (ent.domain === 'cover') {
+      controlsHtml = `
+        <div class="action-row">
+          <button class="btn-secondary btn-sm" data-ent="${id}" data-act="open_cover" type="button">Open</button>
+          <button class="btn-secondary btn-sm" data-ent="${id}" data-act="close_cover" type="button">Close</button>
+        </div>
+      `;
+    } else if (ent.domain === 'camera') {
+      controlsHtml = `<p class="muted-meta">Live camera entity connected in Home Assistant.</p>`;
     } else {
       controlsHtml = `
         <div class="action-row">
@@ -534,7 +544,7 @@ function renderSmartHome(entities) {
         <h3 class="entity-name">${escapeHtml(ent.name)}</h3>
         <span class="state-badge ${isActive ? 'active-state' : ''}">${escapeHtml(ent.state)}</span>
       </div>
-      <p class="device-meta">${escapeHtml(id)}</p>
+      <p class="device-meta">${escapeHtml(id)}${ent.live ? ' · Live HA' : ' · Demo'}</p>
       ${controlsHtml}
     `;
     ui.entityGrid.appendChild(card);
@@ -556,6 +566,16 @@ function renderSmartHome(entities) {
       runDirectTool('control_smart_home', {
         entity_id: slider.getAttribute('data-bright'),
         action: 'set_brightness',
+        value: Number(slider.value),
+      });
+    });
+  });
+
+  ui.entityGrid.querySelectorAll('[data-vol]').forEach((slider) => {
+    slider.addEventListener('change', () => {
+      runDirectTool('control_smart_home', {
+        entity_id: slider.getAttribute('data-vol'),
+        action: 'set_volume',
         value: Number(slider.value),
       });
     });
@@ -650,13 +670,20 @@ function applyState(state) {
   const settings = state.settings || {};
 
   ui.engineStatusLabel.textContent = rt.geminiConfigured
-    ? `Gemini Live (${rt.geminiModel})`
-    : 'Local Command Engine · Add Gemini Key for Full AI';
+    ? `Gemini Live (${rt.geminiModel}) · Studio Voice (${rt.ttsVoice || 'Charon'})`
+    : 'Local Command Engine · Add Gemini Key for Full AI & Studio Voice';
   ui.geminiBanner.classList.toggle('hidden', Boolean(rt.geminiConfigured));
   ui.brainModeBadge.textContent = rt.geminiConfigured ? `Gemini (${rt.geminiModel})` : 'Local Engine';
   ui.connectedClientsBadge.textContent = `${rt.connectedBrowsers?.total ?? 1} live`;
-  ui.haModeBadge.textContent = rt.homeAssistantConfigured ? 'Live HA' : 'Local Simulation';
+  ui.haModeBadge.textContent = rt.homeAssistantConfigured
+    ? `Live HA (${rt.liveHomeAssistantDevices ?? Object.keys(state.smartHome || {}).length})`
+    : 'Demo Mode';
   ui.focusModeValue.textContent = settings.focusMode ? 'Engaged' : 'Off';
+  if (ui.smartHomeSub) {
+    ui.smartHomeSub.textContent = rt.homeAssistantConfigured
+      ? `Connected to Home Assistant (${rt.homeAssistantUrl}) — controlling ${Object.keys(state.smartHome || {}).length} real devices.`
+      : 'Demo placeholders shown — connect Home Assistant in Security & Setup to pull your real lights, plugs, TVs, thermostat, locks, and cameras.';
+  }
 
   ui.authDot.className = `status-dot ${owner.authorized ? 'unlocked' : 'locked'}`;
   ui.authStatusText.textContent = owner.authorized
@@ -668,6 +695,9 @@ function applyState(state) {
 
   if (document.activeElement !== ui.settingOwnerName) ui.settingOwnerName.value = owner.name || 'Sir';
   if (document.activeElement !== ui.settingGeminiModel) ui.settingGeminiModel.value = settings.geminiModel || 'gemini-2.5-flash';
+  if (ui.settingTtsVoice && document.activeElement !== ui.settingTtsVoice) {
+    ui.settingTtsVoice.value = settings.ttsVoice || rt.ttsVoice || 'Charon';
+  }
   if (document.activeElement !== ui.settingPcMac) ui.settingPcMac.value = settings.pcMacAddress || '';
   if (document.activeElement !== ui.settingHaUrl && rt.homeAssistantUrl) ui.settingHaUrl.value = rt.homeAssistantUrl;
 
@@ -1006,6 +1036,7 @@ ui.settingsForm.addEventListener('submit', async (e) => {
   const body = {
     ownerName: ui.settingOwnerName.value.trim(),
     geminiModel: ui.settingGeminiModel.value.trim(),
+    ttsVoice: ui.settingTtsVoice ? ui.settingTtsVoice.value : 'Charon',
     pcMacAddress: ui.settingPcMac.value.trim(),
   };
   if (ui.settingGeminiKey.value.trim()) body.geminiApiKey = ui.settingGeminiKey.value.trim();
@@ -1020,9 +1051,28 @@ ui.settingsForm.addEventListener('submit', async (e) => {
     ui.settingGeminiKey.value = '';
     ui.settingHaToken.value = '';
     if (data.state) applyState(data.state);
-    ui.settingsFeedback.textContent = 'Saved to .env';
-    showToast('Configuration saved permanently.');
-    setTimeout(() => (ui.settingsFeedback.textContent = ''), 3000);
+    if (data.haSync?.ok) {
+      ui.settingsFeedback.textContent = `Saved & synced ${data.haSync.count} real HA devices`;
+      showToast(`Connected to Home Assistant! Synced ${data.haSync.count} real devices.`);
+    } else if (data.haSync && !data.haSync.ok) {
+      ui.settingsFeedback.textContent = 'Saved (HA sync error)';
+      showToast(`Home Assistant sync error: ${data.haSync.error}`);
+    } else {
+      ui.settingsFeedback.textContent = 'Saved to .env';
+      showToast('Configuration saved permanently.');
+    }
+    setTimeout(() => (ui.settingsFeedback.textContent = ''), 4000);
+  } catch (err) {
+    showToast(err.message);
+  }
+});
+
+ui.syncHaBtn?.addEventListener('click', async () => {
+  showToast('Syncing real devices from Home Assistant...');
+  try {
+    const res = await apiJson('/api/ha/sync', { method: 'POST' });
+    if (res.state) applyState(res.state);
+    showToast(`Synced ${res.count} real Home Assistant devices.`);
   } catch (err) {
     showToast(err.message);
   }
@@ -1045,6 +1095,10 @@ ui.testGeminiBtn.addEventListener('click', async () => {
     ui.settingsFeedback.textContent = 'Connection failed';
     showToast(err.message);
   }
+});
+
+ui.testVoiceBtn?.addEventListener('click', () => {
+  speakBritish(`Good day, ${appState?.owner?.name || 'Sir'}. All home systems, studio voice synthesis, and connected devices are online and at your command.`);
 });
 
 /* Live Clock + Countdown Tick + SSE Stream */

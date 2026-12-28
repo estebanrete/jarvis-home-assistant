@@ -354,4 +354,72 @@ test('studio TTS wraps raw PCM into a valid RIFF/WAVE header and validates /api/
   }
 });
 
+test('live Home Assistant bridge auto-syncs real lights, TVs, scenes, and dispatches real service calls', async () => {
+  const http = await import('node:http');
+  const calledServices = [];
+
+  const mockHa = http.createServer(async (req, res) => {
+    assert.equal(req.headers.authorization, 'Bearer test-ha-token');
+    if (req.url === '/api/states' && req.method === 'GET') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(
+        JSON.stringify([
+          { entity_id: 'light.kitchen', state: 'on', attributes: { friendly_name: 'Kitchen Lights', brightness: 128 } },
+          { entity_id: 'media_player.living_room_tv', state: 'playing', attributes: { friendly_name: 'Living Room TV', volume_level: 0.4 } },
+          { entity_id: 'scene.movie_night', state: 'scening', attributes: { friendly_name: 'Movie Night' } },
+          { entity_id: 'lock.front_door', state: 'locked', attributes: { friendly_name: 'Front Door' } },
+        ]),
+      );
+    }
+    if (req.url.startsWith('/api/services/') && req.method === 'POST') {
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      calledServices.push({ url: req.url, body: JSON.parse(Buffer.concat(chunks).toString('utf8')) });
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end('[]');
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ message: 'API running.' }));
+  });
+
+  await new Promise((r) => mockHa.listen(0, '127.0.0.1', r));
+  const haUrl = `http://127.0.0.1:${mockHa.address().port}`;
+  const ctx = await startTestServer();
+
+  try {
+    const saveRes = await fetch(`${ctx.baseUrl}/api/settings`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ homeAssistantUrl: haUrl, homeAssistantToken: 'test-ha-token', ttsVoice: 'Orus' }),
+    }).then((r) => r.json());
+
+    assert.equal(saveRes.haSync.ok, true);
+    assert.equal(saveRes.haSync.count, 4);
+    assert.equal(saveRes.state.runtime.ttsVoice, 'Orus');
+    assert.ok(saveRes.state.smartHome['media_player.living_room_tv']);
+    assert.equal(saveRes.state.smartHome['light.kitchen'].brightness, 50);
+
+    // Trigger real TV volume & scene activation
+    await fetch(`${ctx.baseUrl}/api/tool`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'control_smart_home', args: { entity_id: 'media_player.living_room_tv', action: 'set_volume', value: 25 } }),
+    });
+    await fetch(`${ctx.baseUrl}/api/tool`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'control_smart_home', args: { entity_id: 'scene.movie_night', action: 'turn_on' } }),
+    });
+
+    assert.equal(calledServices.length, 2);
+    assert.equal(calledServices[0].url, '/api/services/media_player/volume_set');
+    assert.equal(calledServices[0].body.volume_level, 0.25);
+    assert.equal(calledServices[1].url, '/api/services/scene/turn_on');
+  } finally {
+    await ctx.cleanup();
+    await new Promise((r) => mockHa.close(r));
+  }
+});
+
+
 

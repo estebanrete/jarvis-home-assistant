@@ -1,0 +1,12 @@
+# macOS Docker Desktop Home Assistant stack (explicit port mapping for 127.0.0.1:8123)
+services:
+  homeassistant:
+    image: ghcr.io/home-assistant/home-assistant:stable
+    container_name: jarvis-homeassistant
+    restart: unless-stopped
+    ports:
+      - "8123:8123"
+    environment:
+      - TZ=America/Los_Angeles
+    volumes:
+      - ${HOME}/.jarvis-ha-config:/config

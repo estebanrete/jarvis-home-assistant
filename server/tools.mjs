@@ -78,22 +78,21 @@ export const JARVIS_TOOL_DECLARATIONS = [
   {
     name: 'control_smart_home',
     description:
-      'Controls smart home entities (lights, thermostat, front door lock, Echo DND). Unlocking doors requires Owner Authorization first.',
+      'Controls real smart home devices via Home Assistant (lights, smart plugs/switches, Smart TVs/Apple TV/Roku/speakers, thermostats, door locks, scenes, fans, blinds). Use exact entity_id from LIVE CONTEXT. Unlocking doors requires Owner Authorization first.',
     parameters: {
       type: 'OBJECT',
       properties: {
         entity_id: {
           type: 'STRING',
-          description:
-            'Entity ID such as light.living_room, light.office_desk, light.bedroom, climate.home, lock.front_door, switch.echo_jarvis_do_not_disturb.',
+          description: 'Exact Home Assistant entity_id (e.g. light.kitchen, media_player.living_room_tv, switch.desk_plug, climate.home, lock.front_door, scene.movie_night).',
         },
         action: {
           type: 'STRING',
-          description: 'Action: turn_on, turn_off, set_brightness, set_temperature, lock, unlock.',
+          description: 'Action: turn_on, turn_off, set_brightness, set_temperature, set_volume, play_pause, lock, unlock, open_cover, close_cover.',
         },
         value: {
           type: 'NUMBER',
-          description: 'Optional numeric value (brightness 0-100 or temperature in Celsius).',
+          description: 'Optional numeric value (brightness 0-100, volume 0-100, or temperature).',
         },
       },
       required: ['entity_id', 'action'],
@@ -344,6 +343,19 @@ export async function executeJarvisTool(name, args = {}, { store, haBridge, dryR
             entity_id: entityId,
             temperature: Number(args.value ?? 21),
           });
+        } else if (domain === 'media_player' && action === 'set_volume') {
+          haResult = await haBridge.callService('media_player', 'volume_set', {
+            entity_id: entityId,
+            volume_level: Math.max(0, Math.min(1, Number(args.value ?? 50) / 100)),
+          });
+        } else if (domain === 'media_player' && action === 'play_pause') {
+          haResult = await haBridge.callService('media_player', 'media_play_pause', { entity_id: entityId });
+        } else if (domain === 'scene') {
+          haResult = await haBridge.callService('scene', 'turn_on', { entity_id: entityId });
+        } else if (domain === 'cover' && (action === 'open' || action === 'open_cover')) {
+          haResult = await haBridge.callService('cover', 'open_cover', { entity_id: entityId });
+        } else if (domain === 'cover' && (action === 'close' || action === 'close_cover')) {
+          haResult = await haBridge.callService('cover', 'close_cover', { entity_id: entityId });
         } else {
           haResult = await haBridge.callService(domain, action, { entity_id: entityId });
         }
@@ -364,10 +376,16 @@ export async function executeJarvisTool(name, args = {}, { store, haBridge, dryR
           entity.state = pct > 0 ? 'on' : 'off';
         } else if (action === 'set_temperature') {
           entity.temperature = Math.round(Number(args.value ?? 21) * 10) / 10;
+        } else if (action === 'set_volume' && entity.domain === 'media_player') {
+          entity.volumePercent = Math.max(0, Math.min(100, Math.round(Number(args.value ?? 50))));
         } else if (action === 'lock') {
           entity.state = 'locked';
         } else if (action === 'unlock') {
           entity.state = 'unlocked';
+        } else if (action === 'open' || action === 'open_cover') {
+          entity.state = 'open';
+        } else if (action === 'close' || action === 'close_cover') {
+          entity.state = 'closed';
         }
       }
 
