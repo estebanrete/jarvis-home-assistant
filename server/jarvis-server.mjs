@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { processJarvisInput, testGeminiConnection, transcribeAudioWithGemini } from './brain.mjs';
 import { HomeAssistantBridge } from './home-assistant.mjs';
 import { getLanUrls } from './host-control.mjs';
+import { listPersonas, resolveActivePersona } from './personas.mjs';
 import { JarvisStore } from './store.mjs';
 import { ensureLocalTlsCert } from './tls.mjs';
 import { executeJarvisTool } from './tools.mjs';
@@ -151,20 +152,25 @@ export async function createJarvisApp(options = {}) {
     return { counts, total: list.length, clients: list };
   };
 
-  const getRuntimeInfo = () => ({
-    geminiConfigured: Boolean(geminiApiKey),
-    geminiModel: store.state.settings.geminiModel,
-    ttsVoice: store.state.settings.ttsVoice || 'Charon',
-    homeAssistantConfigured: haBridge.isConfigured(),
-    homeAssistantUrl: haBridge.baseUrl || null,
-    liveHomeAssistantDevices: liveHaSyncedCount,
-    lan: getLanUrls(httpPort, httpsActivePort),
-    httpsEnabled: Boolean(httpsActivePort),
-    httpsPort: httpsActivePort,
-    connectedBrowsers: getConnectedDevicesSummary(),
-    hostControlEnabled: !dryRunHost,
-    version: '2.1.0',
-  });
+  const getRuntimeInfo = () => {
+    const activePersona = resolveActivePersona(store.state.settings, store.state.owner.name);
+    return {
+      geminiConfigured: Boolean(geminiApiKey),
+      geminiModel: store.state.settings.geminiModel,
+      ttsVoice: activePersona.voice || store.state.settings.ttsVoice || 'Charon',
+      activePersona,
+      personas: listPersonas(store.state.settings, store.state.owner.name),
+      homeAssistantConfigured: haBridge.isConfigured(),
+      homeAssistantUrl: haBridge.baseUrl || null,
+      liveHomeAssistantDevices: liveHaSyncedCount,
+      lan: getLanUrls(httpPort, httpsActivePort),
+      httpsEnabled: Boolean(httpsActivePort),
+      httpsPort: httpsActivePort,
+      connectedBrowsers: getConnectedDevicesSummary(),
+      hostControlEnabled: !dryRunHost,
+      version: '2.2.0',
+    };
+  };
 
   if (haBridge.isConfigured()) {
     syncRealHomeAssistantDevices().catch(() => {});
@@ -309,9 +315,11 @@ export async function createJarvisApp(options = {}) {
         if (!geminiApiKey) {
           return sendJson(res, 400, { ok: false, error: 'Gemini API key required for studio TTS.' });
         }
+        const activePersona = resolveActivePersona(store.state.settings, store.state.owner.name);
         const tts = await synthesizeGeminiSpeech(text, {
           geminiApiKey,
-          voiceName: body.voiceName || store.state.settings.ttsVoice || env.JARVIS_TTS_VOICE || 'Charon',
+          voiceName: body.voiceName || activePersona.voice || 'Charon',
+          ttsStyle: body.ttsStyle || activePersona.ttsStyle,
         });
         if (!tts.ok) {
           return sendJson(res, 502, { ok: false, error: tts.error });
@@ -322,6 +330,33 @@ export async function createJarvisApp(options = {}) {
           'Cache-Control': 'no-store',
         });
         return res.end(tts.audioBuffer);
+      }
+
+      if (pathname === '/api/persona' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        if (typeof body.activePersona === 'string' && body.activePersona.trim()) {
+          store.state.settings.activePersona = body.activePersona.trim().slice(0, 32);
+          delete store.state.settings.ttsVoiceOverride;
+        }
+        if (body.customPersona && typeof body.customPersona === 'object') {
+          const prev = store.state.settings.customPersona || {};
+          store.state.settings.customPersona = {
+            ...prev,
+            name: String(body.customPersona.name ?? prev.name ?? 'My Assistant').trim().slice(0, 32),
+            voice: String(body.customPersona.voice ?? prev.voice ?? 'Charon').trim().slice(0, 32),
+            ttsStyle: String(body.customPersona.ttsStyle ?? prev.ttsStyle ?? 'warm, clear personal assistant voice').trim().slice(0, 140),
+            greeting: String(body.customPersona.greeting ?? prev.greeting ?? 'Hello {owner}, I am ready to help.').trim().slice(0, 200),
+            prompt: String(body.customPersona.prompt ?? prev.prompt ?? '').trim().slice(0, 800),
+          };
+        }
+        const active = resolveActivePersona(store.state.settings, store.state.owner.name);
+        store.state.settings.ttsVoice = active.voice;
+        store.recordAudit('persona', 'switch_persona', `Switched persona to ${active.name} (${active.id}, voice: ${active.voice}).`);
+        const greetingMsg = store.addMessage('assistant', active.greeting, []);
+        store.scheduleSave();
+        const snapshot = store.getPublicSnapshot(getRuntimeInfo());
+        store.emit('state', snapshot);
+        return sendJson(res, 200, { ok: true, activePersona: active, message: greetingMsg, state: snapshot });
       }
 
       if (pathname === '/api/ha/sync' && req.method === 'POST') {
@@ -412,6 +447,7 @@ export async function createJarvisApp(options = {}) {
         }
         if (typeof body.ttsVoice === 'string' && body.ttsVoice.trim()) {
           store.state.settings.ttsVoice = body.ttsVoice.trim().slice(0, 32);
+          store.state.settings.ttsVoiceOverride = store.state.settings.ttsVoice;
           envUpdates.JARVIS_TTS_VOICE = store.state.settings.ttsVoice;
         }
         if (typeof body.geminiApiKey === 'string') {

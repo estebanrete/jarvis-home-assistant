@@ -33,6 +33,15 @@ export function createInitialState(env = process.env) {
       wakeWord: 'Hey Jarvis',
       voiceLocale: 'en-GB',
       geminiModel: env.GEMINI_MODEL || 'gemini-2.5-flash',
+      activePersona: 'jarvis',
+      ttsVoice: env.JARVIS_TTS_VOICE || 'Charon',
+      customPersona: {
+        name: 'My Assistant',
+        voice: 'Charon',
+        ttsStyle: 'warm, clear, natural personal assistant voice',
+        greeting: 'Hello {owner}, I am ready whenever you need me.',
+        prompt: 'You are a loyal, intelligent personal home assistant tailored to the owner. Be clear, helpful, and natural.',
+      },
     },
     smartHome: {
       'light.living_room': { name: 'Living Room Lights', domain: 'light', state: 'on', brightness: 75 },

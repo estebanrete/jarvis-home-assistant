@@ -19,13 +19,14 @@
       <div class="brand-cluster">
         <div class="brand-mark" aria-hidden="true"></div>
         <div>
-          <h1 class="brand-title">J.A.R.V.I.S.</h1>
+          <h1 class="brand-title" id="brandTitle">J.A.R.V.I.S.</h1>
           <p class="brand-subtitle" id="engineStatusLabel">Initializing core...</p>
         </div>
       </div>
 
       <nav class="nav-tabs" aria-label="Primary workspace navigation">
         <button class="nav-tab active" data-tab="console" id="tabConsole" type="button">Console</button>
+        <button class="nav-tab" data-tab="personas" id="tabPersonas" type="button">Personas</button>
         <button class="nav-tab" data-tab="devices" id="tabDevices" type="button">Devices &amp; Home</button>
         <button class="nav-tab" data-tab="briefing" id="tabBriefing" type="button">Briefing &amp; Notes</button>
         <button class="nav-tab" data-tab="security" id="tabSecurity" type="button">Security &amp; Setup</button>
@@ -122,7 +123,59 @@
         </div>
       </section>
 
-      <!-- TAB 2: DEVICES & SMART HOME -->
+      <!-- TAB 2: PERSONAS -->
+      <section class="tab-panel" id="panel-personas" aria-label="Assistant personas">
+        <div class="section-header">
+          <div>
+            <h2>Assistant Personas</h2>
+            <p class="section-sub">Switch personalities and studio voices anytime — updates sync instantly across your laptop and tablet.</p>
+          </div>
+        </div>
+
+        <div class="persona-grid" id="personaGrid"></div>
+
+        <div class="surface-panel">
+          <div class="panel-head">
+            <h2>Customize Your Own Persona</h2>
+            <span class="muted-meta">Saved permanently</span>
+          </div>
+          <form class="settings-form" id="customPersonaForm">
+            <label class="field-group">
+              <span>Custom Assistant Name</span>
+              <input type="text" id="customPersonaName" class="field-input" placeholder="e.g. Jarvis, Alfred, Max, Aria" required />
+            </label>
+            <label class="field-group">
+              <span>Studio Voice (Gemini TTS)</span>
+              <select id="customPersonaVoice" class="field-input">
+                <option value="Charon">Charon — Deep, Calm British Butler</option>
+                <option value="Kore">Kore — Warm, Sharp Female Partner</option>
+                <option value="Orus">Orus — Crisp, Steady Executive</option>
+                <option value="Aoede">Aoede — Friendly, Relaxed Companion</option>
+                <option value="Fenrir">Fenrir — Authoritative &amp; Clear</option>
+                <option value="Enceladus">Enceladus — Warm &amp; Smooth</option>
+              </select>
+            </label>
+            <label class="field-group">
+              <span>Voice Tone &amp; Delivery Style</span>
+              <input type="text" id="customPersonaStyle" class="field-input" placeholder="e.g. calm, witty, encouraging British assistant voice" />
+            </label>
+            <label class="field-group">
+              <span>Greeting When Activated</span>
+              <input type="text" id="customPersonaGreeting" class="field-input" placeholder="Hello {owner}, ready whenever you are." />
+            </label>
+            <label class="field-group">
+              <span>Personality &amp; Instructions (How your assistant talks and behaves)</span>
+              <textarea id="customPersonaPrompt" class="field-textarea" placeholder="Describe how your personal assistant should talk, act, and help you..."></textarea>
+            </label>
+            <div class="form-footer">
+              <button class="btn-primary" type="submit">Save &amp; Activate Custom Persona</button>
+              <span class="save-feedback" id="personaFeedback"></span>
+            </div>
+          </form>
+        </div>
+      </section>
+
+      <!-- TAB 3: DEVICES & SMART HOME -->
       <section class="tab-panel" id="panel-devices" aria-label="Devices and smart home controls">
         <div class="surface-panel connect-panel" id="lanConnectPanel">
           <div class="panel-head">

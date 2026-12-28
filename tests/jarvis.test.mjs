@@ -437,5 +437,44 @@ test('live Home Assistant bridge auto-syncs real lights, TVs, scenes, and dispat
   }
 });
 
+test('multi-persona switching and custom persona builder work end-to-end', async () => {
+  const ctx = await startTestServer();
+  try {
+    const initial = await fetch(`${ctx.baseUrl}/api/state`).then((r) => r.json());
+    assert.equal(initial.runtime.activePersona.id, 'jarvis');
+    assert.equal(initial.runtime.personas.length, 5);
+
+    const friday = await fetch(`${ctx.baseUrl}/api/persona`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ activePersona: 'friday' }),
+    }).then((r) => r.json());
+    assert.equal(friday.ok, true);
+    assert.equal(friday.activePersona.name, 'F.R.I.D.A.Y.');
+    assert.equal(friday.activePersona.voice, 'Kore');
+
+    const custom = await fetch(`${ctx.baseUrl}/api/persona`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        activePersona: 'custom',
+        customPersona: {
+          name: 'Alfred',
+          voice: 'Fenrir',
+          ttsStyle: 'warm British butler voice',
+          greeting: 'Welcome home, {owner}. Alfred at your service.',
+          prompt: 'You are Alfred, a devoted home assistant.',
+        },
+      }),
+    }).then((r) => r.json());
+    assert.equal(custom.activePersona.name, 'Alfred');
+    assert.equal(custom.activePersona.voice, 'Fenrir');
+    assert.equal(custom.activePersona.greeting, 'Welcome home, Sir. Alfred at your service.');
+  } finally {
+    await ctx.cleanup();
+  }
+});
+
+
 
 

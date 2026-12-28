@@ -38,7 +38,10 @@ function parseSampleRate(mimeType) {
   return m ? Number(m[1]) : 24000;
 }
 
-export async function synthesizeGeminiSpeech(text, { geminiApiKey, voiceName = 'Charon', modelOverride = '' } = {}) {
+export async function synthesizeGeminiSpeech(
+  text,
+  { geminiApiKey, voiceName = 'Charon', ttsStyle = 'calm, refined, composed British male butler voice', modelOverride = '' } = {},
+) {
   const cleanText = String(text || '').trim().slice(0, 800);
   if (!cleanText) return { ok: false, error: 'Empty text' };
   if (!geminiApiKey) return { ok: false, error: 'No Gemini API key configured.' };
@@ -49,9 +52,7 @@ export async function synthesizeGeminiSpeech(text, { geminiApiKey, voiceName = '
   for (const model of modelsToTry) {
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(geminiApiKey)}`;
     const isV38 = model.includes('3.8');
-    const promptText = isV38
-      ? cleanText
-      : `Speak in a calm, refined, composed British male butler voice like J.A.R.V.I.S.: ${cleanText}`;
+    const promptText = isV38 ? cleanText : `Speak in a ${ttsStyle}: ${cleanText}`;
 
     const body = {
       contents: [{ role: 'user', parts: [{ text: promptText }] }],

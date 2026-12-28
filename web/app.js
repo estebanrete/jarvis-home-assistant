@@ -1,7 +1,16 @@
 const ui = {
   tabs: document.querySelectorAll('.nav-tab'),
   panels: document.querySelectorAll('.tab-panel'),
+  brandTitle: document.getElementById('brandTitle'),
   engineStatusLabel: document.getElementById('engineStatusLabel'),
+  personaGrid: document.getElementById('personaGrid'),
+  customPersonaForm: document.getElementById('customPersonaForm'),
+  customPersonaName: document.getElementById('customPersonaName'),
+  customPersonaVoice: document.getElementById('customPersonaVoice'),
+  customPersonaStyle: document.getElementById('customPersonaStyle'),
+  customPersonaGreeting: document.getElementById('customPersonaGreeting'),
+  customPersonaPrompt: document.getElementById('customPersonaPrompt'),
+  personaFeedback: document.getElementById('personaFeedback'),
   deviceRoleSelect: document.getElementById('deviceRoleSelect'),
   geminiBanner: document.getElementById('geminiBanner'),
   bannerGoSetupBtn: document.getElementById('bannerGoSetupBtn'),
@@ -663,15 +672,69 @@ function renderAuditLog(log) {
   }
 }
 
+function renderPersonas(rt, settings) {
+  if (!ui.personaGrid) return;
+  const activeId = rt?.activePersona?.id || settings?.activePersona || 'jarvis';
+  const personas = rt?.personas || [];
+
+  ui.personaGrid.innerHTML = personas
+    .map((p) => {
+      const isActive = p.id === activeId;
+      return `
+        <div class="persona-card ${isActive ? 'active-persona' : ''}">
+          <div class="device-head">
+            <h3 class="device-name">${escapeHtml(p.name)}</h3>
+            <span class="state-badge ${isActive ? 'active-state' : ''}">${isActive ? 'Active' : 'Select'}</span>
+          </div>
+          <p class="persona-tagline">${escapeHtml(p.tagline)}</p>
+          <span class="persona-voice">Voice: ${escapeHtml(p.voice)}</span>
+          <div class="action-row" style="margin-top: 6px;">
+            <button class="${isActive ? 'btn-secondary' : 'btn-primary'} btn-sm" data-pick-persona="${escapeHtml(p.id)}" type="button">
+              ${isActive ? 'Current Persona' : `Switch to ${escapeHtml(p.name)}`}
+            </button>
+          </div>
+        </div>`;
+    })
+    .join('');
+
+  ui.personaGrid.querySelectorAll('[data-pick-persona]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const id = btn.getAttribute('data-pick-persona');
+      try {
+        const res = await apiJson('/api/persona', {
+          method: 'POST',
+          body: JSON.stringify({ activePersona: id }),
+        });
+        if (res.state) applyState(res.state);
+        showToast(`Active persona: ${res.activePersona?.name || id}`);
+        if (res.activePersona?.greeting) speakBritish(res.activePersona.greeting);
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+  });
+
+  const cp = settings?.customPersona || {};
+  if (ui.customPersonaName && document.activeElement !== ui.customPersonaName) ui.customPersonaName.value = cp.name || 'My Assistant';
+  if (ui.customPersonaVoice && document.activeElement !== ui.customPersonaVoice) ui.customPersonaVoice.value = cp.voice || 'Charon';
+  if (ui.customPersonaStyle && document.activeElement !== ui.customPersonaStyle) ui.customPersonaStyle.value = cp.ttsStyle || '';
+  if (ui.customPersonaGreeting && document.activeElement !== ui.customPersonaGreeting) ui.customPersonaGreeting.value = cp.greeting || '';
+  if (ui.customPersonaPrompt && document.activeElement !== ui.customPersonaPrompt) ui.customPersonaPrompt.value = cp.prompt || '';
+}
+
 function applyState(state) {
   appState = state;
   const rt = state.runtime || {};
   const owner = state.owner || {};
   const settings = state.settings || {};
+  const activePersona = rt.activePersona || { name: 'J.A.R.V.I.S.', voice: 'Charon' };
+
+  if (ui.brandTitle) ui.brandTitle.textContent = activePersona.name;
+  document.title = `${activePersona.name} — Personal Voice & Home Command System`;
 
   ui.engineStatusLabel.textContent = rt.geminiConfigured
-    ? `Gemini Live (${rt.geminiModel}) · Studio Voice (${rt.ttsVoice || 'Charon'})`
-    : 'Local Command Engine · Add Gemini Key for Full AI & Studio Voice';
+    ? `${activePersona.name} · Gemini Live (${rt.geminiModel}) · Voice: ${activePersona.voice}`
+    : `${activePersona.name} · Local Mode · Add Gemini Key for Full AI & Studio Voice`;
   ui.geminiBanner.classList.toggle('hidden', Boolean(rt.geminiConfigured));
   ui.brainModeBadge.textContent = rt.geminiConfigured ? `Gemini (${rt.geminiModel})` : 'Local Engine';
   ui.connectedClientsBadge.textContent = `${rt.connectedBrowsers?.total ?? 1} live`;
@@ -696,11 +759,12 @@ function applyState(state) {
   if (document.activeElement !== ui.settingOwnerName) ui.settingOwnerName.value = owner.name || 'Sir';
   if (document.activeElement !== ui.settingGeminiModel) ui.settingGeminiModel.value = settings.geminiModel || 'gemini-2.5-flash';
   if (ui.settingTtsVoice && document.activeElement !== ui.settingTtsVoice) {
-    ui.settingTtsVoice.value = settings.ttsVoice || rt.ttsVoice || 'Charon';
+    ui.settingTtsVoice.value = activePersona.voice || settings.ttsVoice || 'Charon';
   }
   if (document.activeElement !== ui.settingPcMac) ui.settingPcMac.value = settings.pcMacAddress || '';
   if (document.activeElement !== ui.settingHaUrl && rt.homeAssistantUrl) ui.settingHaUrl.value = rt.homeAssistantUrl;
 
+  renderPersonas(rt, settings);
   renderLanConnectPanel(rt);
   renderConversation(state.conversation);
   renderDevices(state.devices, rt.connectedBrowsers);
@@ -1098,7 +1162,37 @@ ui.testGeminiBtn.addEventListener('click', async () => {
 });
 
 ui.testVoiceBtn?.addEventListener('click', () => {
-  speakBritish(`Good day, ${appState?.owner?.name || 'Sir'}. All home systems, studio voice synthesis, and connected devices are online and at your command.`);
+  const persona = appState?.runtime?.activePersona;
+  speakBritish(
+    persona?.greeting ||
+      `Good day, ${appState?.owner?.name || 'Sir'}. All home systems, studio voice synthesis, and connected devices are online and at your command.`,
+  );
+});
+
+ui.customPersonaForm?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  try {
+    const res = await apiJson('/api/persona', {
+      method: 'POST',
+      body: JSON.stringify({
+        activePersona: 'custom',
+        customPersona: {
+          name: ui.customPersonaName.value.trim(),
+          voice: ui.customPersonaVoice.value,
+          ttsStyle: ui.customPersonaStyle.value.trim(),
+          greeting: ui.customPersonaGreeting.value.trim(),
+          prompt: ui.customPersonaPrompt.value.trim(),
+        },
+      }),
+    });
+    if (res.state) applyState(res.state);
+    ui.personaFeedback.textContent = `Activated ${res.activePersona?.name || 'Custom Persona'}`;
+    showToast(`Custom persona "${res.activePersona?.name}" is now active!`);
+    if (res.activePersona?.greeting) speakBritish(res.activePersona.greeting);
+    setTimeout(() => (ui.personaFeedback.textContent = ''), 3500);
+  } catch (err) {
+    showToast(err.message);
+  }
 });
 
 /* Live Clock + Countdown Tick + SSE Stream */
