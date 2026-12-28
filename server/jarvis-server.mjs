@@ -10,6 +10,7 @@ import { getLanUrls } from './host-control.mjs';
 import { JarvisStore } from './store.mjs';
 import { ensureLocalTlsCert } from './tls.mjs';
 import { executeJarvisTool } from './tools.mjs';
+import { synthesizeGeminiSpeech } from './tts.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
@@ -273,6 +274,28 @@ export async function createJarvisApp(options = {}) {
           ...reply,
           state: store.getPublicSnapshot(getRuntimeInfo()),
         });
+      }
+
+      if (pathname === '/api/tts' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const text = String(body.text || '').trim();
+        if (!text) return sendJson(res, 400, { ok: false, error: 'Missing text' });
+        if (!geminiApiKey) {
+          return sendJson(res, 400, { ok: false, error: 'Gemini API key required for studio TTS.' });
+        }
+        const tts = await synthesizeGeminiSpeech(text, {
+          geminiApiKey,
+          voiceName: body.voiceName || env.JARVIS_TTS_VOICE || 'Charon',
+        });
+        if (!tts.ok) {
+          return sendJson(res, 502, { ok: false, error: tts.error });
+        }
+        res.writeHead(200, {
+          'Content-Type': tts.mimeType,
+          'Content-Length': tts.audioBuffer.length,
+          'Cache-Control': 'no-store',
+        });
+        return res.end(tts.audioBuffer);
       }
 
       if (pathname === '/api/gemini/test' && req.method === 'POST') {

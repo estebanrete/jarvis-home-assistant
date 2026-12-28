@@ -116,29 +116,89 @@ function restartWakeLoopSoon() {
   }, 350);
 }
 
-function speakBritish(text) {
-  if (!voiceOutputEnabled || !('speechSynthesis' in window) || !text) {
+let currentAudioEl = null;
+
+function stopAllSpeech() {
+  if (currentAudioEl) {
+    try {
+      currentAudioEl.pause();
+      currentAudioEl.src = '';
+    } catch {
+      // ignore
+    }
+    currentAudioEl = null;
+  }
+  if ('speechSynthesis' in window) {
+    window.speechSynthesis.cancel();
+  }
+}
+
+async function speakBritish(text) {
+  if (!voiceOutputEnabled || !text) {
+    setVisualMode(wakeWordEnabled ? 'listening' : 'standby');
+    return;
+  }
+
+  if (recognition && wakeWordEnabled) {
+    try {
+      recognition.stop();
+    } catch {
+      // ignore
+    }
+  }
+  stopAllSpeech();
+
+  // Prefer studio-quality Google Gemini TTS when Gemini API key is configured
+  if (appState?.runtime?.geminiConfigured) {
+    try {
+      const res = await fetch('/api/tts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text }),
+      });
+      if (res.ok) {
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const audio = new Audio(url);
+        currentAudioEl = audio;
+        audio.onplay = () => {
+          isSpeaking = true;
+          setVisualMode('speaking');
+        };
+        audio.onended = () => {
+          URL.revokeObjectURL(url);
+          isSpeaking = false;
+          setVisualMode(wakeWordEnabled ? 'listening' : 'standby');
+          restartWakeLoopSoon();
+        };
+        audio.onerror = () => {
+          URL.revokeObjectURL(url);
+          isSpeaking = false;
+          setVisualMode(wakeWordEnabled ? 'listening' : 'standby');
+          restartWakeLoopSoon();
+        };
+        await audio.play();
+        return;
+      }
+    } catch {
+      // Fall back to browser speech synthesis below
+    }
+  }
+
+  if (!('speechSynthesis' in window)) {
     setVisualMode(wakeWordEnabled ? 'listening' : 'standby');
     return;
   }
   try {
-    if (recognition && wakeWordEnabled) {
-      try {
-        recognition.stop();
-      } catch {
-        // ignore
-      }
-    }
-    window.speechSynthesis.cancel();
     const utter = new SpeechSynthesisUtterance(text);
     const voices = window.speechSynthesis.getVoices();
     const preferred =
-      voices.find((v) => /en[-_]GB/i.test(v.lang) && /(male|daniel|arthur|george|ryan|oliver|alan)/i.test(v.name)) ||
+      voices.find((v) => /en[-_]GB/i.test(v.lang) && /(enhanced|premium|daniel|jamie|arthur|oliver|george|ryan)/i.test(v.name)) ||
       voices.find((v) => /en[-_]GB/i.test(v.lang)) ||
       voices.find((v) => /en/i.test(v.lang));
     if (preferred) utter.voice = preferred;
     utter.lang = 'en-GB';
-    utter.rate = 1.02;
+    utter.rate = 1.0;
     utter.pitch = 0.94;
     utter.onstart = () => {
       isSpeaking = true;

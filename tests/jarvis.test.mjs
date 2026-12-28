@@ -7,6 +7,7 @@ import test from 'node:test';
 import { promisify } from 'node:util';
 
 import { createJarvisApp } from '../server/jarvis-server.mjs';
+import { wrapPcmAsWav } from '../server/tts.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -333,4 +334,24 @@ test('auto-HTTPS local TLS certificate generator starts HTTPS listener cleanly',
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('studio TTS wraps raw PCM into a valid RIFF/WAVE header and validates /api/tts', async () => {
+  const wav = wrapPcmAsWav(Buffer.alloc(480), 24000, 1, 16);
+  assert.equal(wav.subarray(0, 4).toString('ascii'), 'RIFF');
+  assert.equal(wav.subarray(8, 12).toString('ascii'), 'WAVE');
+  assert.equal(wav.length, 44 + 480);
+
+  const ctx = await startTestServer();
+  try {
+    const res = await fetch(`${ctx.baseUrl}/api/tts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: 'Good evening, Sir.' }),
+    });
+    assert.equal(res.status, 400);
+  } finally {
+    await ctx.cleanup();
+  }
+});
+
 
